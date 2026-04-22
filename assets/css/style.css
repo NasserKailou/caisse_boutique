@@ -1,0 +1,3 @@
+/* Styles supplementaires */
+body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+.card { transition: box-shadow .2s; }
