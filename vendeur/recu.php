@@ -34,25 +34,75 @@ $config = $db->query("SELECT * FROM config_boutique LIMIT 1")->fetch();
     <meta charset="UTF-8">
     <title>Reçu <?= htmlspecialchars($vente['numero']) ?></title>
     <style>
-        * { margin:0; padding:0; box-sizing:border-box; }
-        body { font-family: 'Courier New', monospace; font-size: 12px;
-               width: 80mm; margin: 0 auto; padding: 10px; background:#fff; }
-        .center { text-align: center; }
-        .bold { font-weight: bold; }
-        .hr { border-top: 1px dashed #000; margin: 6px 0; }
-        .hr2 { border-top: 2px solid #000; margin: 6px 0; }
-        table { width: 100%; border-collapse: collapse; }
-        td { padding: 2px 0; vertical-align: top; }
-        .td-right { text-align: right; }
-        .total-ligne td { font-weight: bold; font-size: 13px; border-top: 1px solid #000; padding-top: 4px; }
-        .logo-zone { text-align:center; margin-bottom:6px; }
-        .logo-zone img { max-width: 60mm; max-height: 20mm; }
-        .client-block { background:#f5f5f5; padding:4px 6px; border:1px solid #ccc; margin:6px 0; border-radius:3px; }
-        @media print {
-            body { margin:0; padding:5px; }
-            .no-print { display:none; }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+        font-family: 'Courier New', monospace;
+        font-size: 12px;
+        width: 80mm;
+        margin: 0 auto;
+        padding: 5px;
+        background: #fff;
+    }
+
+    .center { text-align: center; }
+    .bold { font-weight: bold; }
+    .hr { border-top: 1px dashed #000; margin: 4px 0; }
+    .hr2 { border-top: 2px solid #000; margin: 4px 0; }
+
+    table { width: 100%; border-collapse: collapse; }
+    td { padding: 2px 0; vertical-align: top; }
+    .td-right { text-align: right; }
+
+    .total-ligne td {
+        font-weight: bold;
+        font-size: 13px;
+        border-top: 1px solid #000;
+        padding-top: 4px;
+    }
+
+    .logo-zone { text-align: center; margin-bottom: 4px; }
+    .logo-zone img { max-width: 60mm; max-height: 20mm; }
+
+    .client-block {
+        background: #f5f5f5;
+        padding: 3px 5px;
+        border: 1px solid #ccc;
+        margin: 4px 0;
+        border-radius: 3px;
+    }
+
+    /* ======================================================
+       RÈGLES D'IMPRESSION — C'est ici que tout se règle
+       ====================================================== */
+    @media print {
+        @page {
+            size: 80mm auto;
+            margin: 0;
         }
-    </style>
+
+        html, body {
+            width: 80mm;
+            margin: 0 !important;
+            padding: 2mm !important;
+            background: #fff;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+
+        /* Force la fin du document juste après le contenu */
+        body > *:last-child {
+            margin-bottom: 0 !important;
+            padding-bottom: 0 !important;
+        }
+
+        .no-print { display: none !important; }
+
+        table, tr, td { page-break-inside: avoid; }
+    }
+
+</style>
+
 </head>
 <body>
 
@@ -162,8 +212,14 @@ $config = $db->query("SELECT * FROM config_boutique LIMIT 1")->fetch();
 </div>
 
 <script>
-    // Impression automatique à l'ouverture
-    window.addEventListener('load', () => setTimeout(() => window.print(), 600));
+    window.addEventListener('load', () => {
+        setTimeout(() => {
+            window.print();
+            // Ferme la fenêtre automatiquement après impression (optionnel)
+            window.addEventListener('afterprint', () => window.close());
+        }, 700);
+    });
 </script>
+
 </body>
 </html>

@@ -39,7 +39,7 @@ $nomBoutique = htmlspecialchars($config['nom_boutique']);
 $devise      = htmlspecialchars($config['devise'] ?? 'FCFA');
 
 $produits = $db->query(
-    "SELECT id, nom, prix_vente, stock_actuel, stock_alerte
+    "SELECT id, nom, prix_vente, prix_promo, en_promotion, stock_actuel, stock_alerte
      FROM produits WHERE actif = 1 AND stock_actuel > 0 ORDER BY nom ASC"
 )->fetchAll(PDO::FETCH_ASSOC);
 ?>
@@ -242,6 +242,67 @@ $produits = $db->query(
             #overlayRecu .recu-footer { display:none !important; }
             #overlayRecu .recu-body   { overflow:visible !important; padding:0 !important; }
         }
+
+        /* Promo sur la carte produit */
+            .promo-corner {
+                position:absolute; top:0; left:0;
+                background:linear-gradient(135deg,#dc3545,#fd7e14);
+                color:#fff; font-size:.62rem; font-weight:800;
+                padding:3px 10px; border-radius:0 0 8px 0;
+                letter-spacing:.5px; z-index:2;
+            }
+            .prix-old { text-decoration:line-through; color:#999; font-size:.72rem; display:block; }
+            .prix-new { color:#dc3545; font-weight:800; }
+            .prod-card.promo { border-color:#fd7e14; }
+            .prod-card.promo:hover { box-shadow:0 8px 20px rgba(253,126,20,.35); }
+            /* Marqueur promo dans le panier */
+            .promo-tag-panier {
+                background:#dc3545; color:#fff; font-size:.6rem;
+                padding:1px 5px; border-radius:8px; margin-left:4px; font-weight:700;
+            }
+
+/* ── Autocomplete client (téléphone) ── */
+.client-search-wrap { position: relative; }
+.client-suggestions {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    background: #fff;
+    border: 1px solid #dee2e6;
+    border-top: none;
+    border-radius: 0 0 8px 8px;
+    max-height: 220px;
+    overflow-y: auto;
+    z-index: 1060;
+    box-shadow: 0 6px 16px rgba(0,0,0,.12);
+    display: none;
+}
+.client-suggestions.actif { display: block; }
+.client-suggestions .item {
+    padding: .5rem .75rem;
+    cursor: pointer;
+    border-bottom: 1px solid #f1f1f1;
+    transition: background .15s;
+}
+.client-suggestions .item:last-child { border-bottom: none; }
+.client-suggestions .item:hover,
+.client-suggestions .item.actif { background: #e7f1ff; }
+.client-suggestions .tel  { font-weight: 700; color: #1e3a5f; font-size: .9rem; }
+.client-suggestions .nom  { font-size: .82rem; color: #333; }
+.client-suggestions .adr  { font-size: .75rem; color: #888; }
+.client-suggestions .none { padding: .6rem .75rem; color: #888; font-size: .85rem; font-style: italic; }
+.client-tag-existant {
+    display: inline-block;
+    background: #d1e7dd;
+    color: #0f5132;
+    font-size: .7rem;
+    padding: 1px 8px;
+    border-radius: 10px;
+    margin-left: 6px;
+    font-weight: 600;
+}
+
     </style>
 </head>
 <body>
@@ -290,24 +351,39 @@ $produits = $db->query(
             </div>
         <?php else: ?>
             <?php foreach ($produits as $p):
-                $isA = (int)$p['stock_actuel'] <= (int)$p['stock_alerte'];
-            ?>
-            <div class="prod-item" data-nom="<?= strtolower(htmlspecialchars($p['nom'])) ?>">
-                <div class="prod-card"
-                     data-id="<?= (int)$p['id'] ?>"
-                     data-nom="<?= htmlspecialchars($p['nom'], ENT_QUOTES) ?>"
-                     data-prix="<?= (float)$p['prix_vente'] ?>"
-                     data-stock="<?= (int)$p['stock_actuel'] ?>"
-                     onclick="ouvrirQte(this)">
-                    <span class="stk-badge <?= $isA ? 'bg-warning text-dark' : 'bg-success text-white' ?>">
-                        <?= (int)$p['stock_actuel'] ?>
-                    </span>
-                    <div class="prod-icon">🛒</div>
-                    <div class="prod-nom"><?= htmlspecialchars($p['nom']) ?></div>
-                    <div class="prod-prix"><?= number_format((float)$p['prix_vente'],0,',',' ') ?> <?= $devise ?></div>
+                    $isA      = (int)$p['stock_actuel'] <= (int)$p['stock_alerte'];
+                    $enPromo  = !empty($p['en_promotion']) && !empty($p['prix_promo']) && $p['prix_promo'] < $p['prix_vente'];
+                    $prixFinal= $enPromo ? (float)$p['prix_promo'] : (float)$p['prix_vente'];
+                ?>
+                <div class="prod-item" data-nom="<?= strtolower(htmlspecialchars($p['nom'])) ?>">
+                    <div class="prod-card <?= $enPromo ? 'promo' : '' ?>"
+                         data-id="<?= (int)$p['id'] ?>"
+                         data-nom="<?= htmlspecialchars($p['nom'], ENT_QUOTES) ?>"
+                         data-prix="<?= $prixFinal ?>"
+                         data-prix-normal="<?= (float)$p['prix_vente'] ?>"
+                         data-promo="<?= $enPromo ? 1 : 0 ?>"
+                         data-stock="<?= (int)$p['stock_actuel'] ?>"
+                         onclick="ouvrirQte(this)">
+                        <?php if ($enPromo): ?>
+                            <span class="promo-corner"><i class="fas fa-tag"></i> PROMO</span>
+                        <?php endif; ?>
+                        <span class="stk-badge <?= $isA ? 'bg-warning text-dark' : 'bg-success text-white' ?>">
+                            <?= (int)$p['stock_actuel'] ?>
+                        </span>
+                        <div class="prod-icon"><?= $enPromo ? '🏷️' : '🛒' ?></div>
+                        <div class="prod-nom"><?= htmlspecialchars($p['nom']) ?></div>
+                        <div class="prod-prix">
+                            <?php if ($enPromo): ?>
+                                <span class="prix-old"><?= number_format((float)$p['prix_vente'],0,',',' ') ?> <?= $devise ?></span>
+                                <span class="prix-new"><?= number_format((float)$p['prix_promo'],0,',',' ') ?> <?= $devise ?></span>
+                            <?php else: ?>
+                                <?= number_format((float)$p['prix_vente'],0,',',' ') ?> <?= $devise ?>
+                            <?php endif; ?>
+                        </div>
+                    </div>
                 </div>
-            </div>
-            <?php endforeach; ?>
+                <?php endforeach; ?>
+
         <?php endif; ?>
         </div>
     </div>
@@ -431,31 +507,50 @@ $produits = $db->query(
                 <button type="button" class="btn-close btn-close-white"
                         data-bs-dismiss="modal"></button>
             </div>
-            <div class="modal-body px-4 pt-4">
-                <div class="alert alert-info py-2 small mb-3">
-                    <i class="fas fa-info-circle me-1"></i>
-                    Informations client <strong>optionnelles</strong> — apparaîtront sur le reçu.
-                </div>
-                <div class="mb-3">
-                    <label class="form-label fw-semibold">
-                        <i class="fas fa-user me-1 text-muted"></i>Nom du client
-                    </label>
-                    <input type="text" id="cNom" class="form-control"
-                           placeholder="Ex : Aminata Traoré">
-                </div>
-                <div class="mb-4">
-                    <label class="form-label fw-semibold">
-                        <i class="fas fa-phone me-1 text-muted"></i>Téléphone
-                    </label>
-                    <input type="tel" id="cTel" class="form-control"
-                           placeholder="Ex : 07 00 00 00 00">
-                </div>
-                <hr>
-                <div class="d-flex justify-content-between align-items-center mt-3">
-                    <span class="fw-bold fs-5">Total à encaisser :</span>
-                    <span class="fw-bold fs-4 text-success" id="mdTotal">0 <?= $devise ?></span>
-                </div>
-            </div>
+           <div class="modal-body px-4 pt-4">
+    <div class="alert alert-info py-2 small mb-3">
+        <i class="fas fa-info-circle me-1"></i>
+        Saisissez le <strong>numéro</strong> en premier — si le client existe déjà, son nom et son adresse seront remplis automatiquement.
+    </div>
+
+    <!-- 1. TÉLÉPHONE (avec autocomplete) -->
+    <div class="mb-3 client-search-wrap">
+        <label class="form-label fw-semibold">
+            <i class="fas fa-phone me-1 text-muted"></i>Téléphone
+            <span id="cTagExistant" class="client-tag-existant" style="display:none">
+                <i class="fas fa-check-circle"></i> Client existant
+            </span>
+        </label>
+        <input type="tel" id="cTel" class="form-control"
+               placeholder="Ex : 99 95 99 99" autocomplete="off">
+        <div id="cSuggestions" class="client-suggestions"></div>
+    </div>
+
+    <!-- 2. NOM -->
+    <div class="mb-3">
+        <label class="form-label fw-semibold">
+            <i class="fas fa-user me-1 text-muted"></i>Nom du client
+        </label>
+        <input type="text" id="cNom" class="form-control"
+               placeholder="Ex : Aminata Traoré">
+    </div>
+
+    <!-- 3. ADRESSE -->
+    <div class="mb-4">
+        <label class="form-label fw-semibold">
+            <i class="fas fa-map-marker-alt me-1 text-muted"></i>Adresse
+        </label>
+        <input type="text" id="cAdresse" class="form-control"
+               placeholder="Ex : Niamey, Bobiel 3">
+    </div>
+
+    <hr>
+    <div class="d-flex justify-content-between align-items-center mt-3">
+        <span class="fw-bold fs-5">Total à encaisser :</span>
+        <span class="fw-bold fs-4 text-success" id="mdTotal">0 <?= $devise ?></span>
+    </div>
+</div>
+
             <div class="modal-footer border-0 px-4 pb-4">
                 <button type="button" class="btn btn-secondary"
                         data-bs-dismiss="modal">Annuler</button>
@@ -662,18 +757,22 @@ function renderPanier() {
         total += st;
         nb    += it.qte;
         return `
-        <div class="p-item">
-            <div class="pi-info">
-                <div class="pi-nom">${esc(it.nom)}</div>
-                <div class="pi-det">${fmt(it.prix)} ${DEVISE} × ${it.qte}</div>
-            </div>
-            <div class="pi-st">${fmt(st)}&nbsp;${DEVISE}</div>
-            <div class="pi-btns">
-                <button class="iq-btn" onclick="modQte(${i},-1)">−</button>
-                <button class="iq-btn" onclick="modQte(${i}, 1)">+</button>
-                <button class="iq-btn rm" onclick="retirer(${i})">×</button>
-            </div>
-        </div>`;
+            <div class="p-item">
+                <div class="pi-info">
+                    <div class="pi-nom">
+                        ${esc(it.nom)}
+                        ${it.promo ? '<span class="promo-tag-panier">PROMO</span>' : ''}
+                    </div>
+                    <div class="pi-det">${fmt(it.prix)} ${DEVISE} × ${it.qte}</div>
+                </div>
+                <div class="pi-st">${fmt(st)}&nbsp;${DEVISE}</div>
+                <div class="pi-btns">
+                    <button class="iq-btn" onclick="modQte(${i},-1)">−</button>
+                    <button class="iq-btn" onclick="modQte(${i}, 1)">+</button>
+                    <button class="iq-btn rm" onclick="retirer(${i})">×</button>
+                </div>
+            </div>`;
+
     }).join('');
 
     badge.textContent = nb;
@@ -720,11 +819,16 @@ window.ouvrirQte = function (el) {
     prodEnCours = {
         id:    parseInt(el.dataset.id),
         nom:   el.dataset.nom,
-        prix:  parseFloat(el.dataset.prix),
+        prix:  parseFloat(el.dataset.prix),         // prix appliqué (promo ou normal)
+        prixNormal: parseFloat(el.dataset.prixNormal || el.dataset.prix),
+        promo: el.dataset.promo === '1',
         stock: parseInt(el.dataset.stock)
     };
-    document.getElementById('mdNom').textContent   = prodEnCours.nom;
-    document.getElementById('mdPrix').textContent  = fmt(prodEnCours.prix) + ' ' + DEVISE;
+    document.getElementById('mdNom').innerHTML = esc(prodEnCours.nom)
+        + (prodEnCours.promo ? ' <span class="badge bg-danger ms-1">PROMO</span>' : '');
+    document.getElementById('mdPrix').innerHTML = prodEnCours.promo
+        ? `<span style="text-decoration:line-through;color:#999;font-size:.85rem">${fmt(prodEnCours.prixNormal)} ${DEVISE}</span> <span class="text-danger">${fmt(prodEnCours.prix)} ${DEVISE}</span>`
+        : `${fmt(prodEnCours.prix)} ${DEVISE}`;
     document.getElementById('mdStock').textContent = prodEnCours.stock;
     const inp = document.getElementById('mdQteInput');
     inp.value = 1;
@@ -732,6 +836,7 @@ window.ouvrirQte = function (el) {
     majST();
     bsModal('mdQte').show();
 };
+
 
 document.getElementById('btnConfirmer').addEventListener('click', function () {
     const qte = parseInt(document.getElementById('mdQteInput').value) || 0;
@@ -756,16 +861,138 @@ document.getElementById('btnConfirmer').addEventListener('click', function () {
 });
 
 /* ══════════════════════════════════════════
+   AUTOCOMPLETE CLIENT (par téléphone)
+══════════════════════════════════════════ */
+let CLIENTS_CACHE = [];   // [{client_tel, client_nom, client_adresse}, ...]
+let suggestionIndex = -1;
+
+// Chargement initial des clients (1 seule fois au démarrage)
+fetch('get_clients.php')
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) CLIENTS_CACHE = data.clients || [];
+    })
+    .catch(() => { /* silencieux : pas de suggestions, mais saisie libre OK */ });
+
+const inputTel    = document.getElementById('cTel');
+const inputNom    = document.getElementById('cNom');
+const inputAdr    = document.getElementById('cAdresse');
+const boxSugg     = document.getElementById('cSuggestions');
+const tagExistant = document.getElementById('cTagExistant');
+
+function normalizeTel(s) {
+    return String(s || '').replace(/\s+/g, '');
+}
+
+function renderSuggestions(matches) {
+    if (!matches.length) {
+        boxSugg.innerHTML = '<div class="none">Aucun client trouvé — saisie libre.</div>';
+        boxSugg.classList.add('actif');
+        return;
+    }
+    boxSugg.innerHTML = matches.map((c, i) => `
+        <div class="item" data-idx="${i}">
+            <div class="tel"><i class="fas fa-phone fa-xs me-1"></i>${esc(c.client_tel)}</div>
+            ${c.client_nom     ? `<div class="nom">${esc(c.client_nom)}</div>` : ''}
+            ${c.client_adresse ? `<div class="adr"><i class="fas fa-map-marker-alt fa-xs me-1"></i>${esc(c.client_adresse)}</div>` : ''}
+        </div>
+    `).join('');
+    boxSugg.classList.add('actif');
+    suggestionIndex = -1;
+
+    // Liaison clic
+    boxSugg.querySelectorAll('.item').forEach(el => {
+        el.addEventListener('click', () => selectionnerClient(matches[parseInt(el.dataset.idx)]));
+    });
+}
+
+function selectionnerClient(c) {
+    inputTel.value = c.client_tel || '';
+    inputNom.value = c.client_nom || '';
+    inputAdr.value = c.client_adresse || '';
+    tagExistant.style.display = 'inline-block';
+    boxSugg.classList.remove('actif');
+}
+
+function chercherClients(saisie) {
+    const q = normalizeTel(saisie);
+    if (q.length < 2) {
+        boxSugg.classList.remove('actif');
+        tagExistant.style.display = 'none';
+        return;
+    }
+    // 1. Priorité : numéros qui COMMENCENT par la saisie
+    let matches = CLIENTS_CACHE.filter(c => normalizeTel(c.client_tel).startsWith(q));
+    // 2. Fallback : numéros qui CONTIENNENT la saisie
+    if (!matches.length) {
+        matches = CLIENTS_CACHE.filter(c => normalizeTel(c.client_tel).includes(q));
+    }
+    renderSuggestions(matches.slice(0, 8)); // max 8 résultats
+
+    // Tag "client existant" si match exact
+    const exact = CLIENTS_CACHE.find(c => normalizeTel(c.client_tel) === q);
+    tagExistant.style.display = exact ? 'inline-block' : 'none';
+}
+
+inputTel.addEventListener('input', e => chercherClients(e.target.value));
+inputTel.addEventListener('focus', e => { if (e.target.value) chercherClients(e.target.value); });
+
+// Navigation clavier (↑ ↓ Entrée Échap)
+inputTel.addEventListener('keydown', e => {
+    const items = boxSugg.querySelectorAll('.item');
+    if (!items.length) return;
+
+    if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        suggestionIndex = (suggestionIndex + 1) % items.length;
+        items.forEach((el, i) => el.classList.toggle('actif', i === suggestionIndex));
+        items[suggestionIndex].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        suggestionIndex = (suggestionIndex - 1 + items.length) % items.length;
+        items.forEach((el, i) => el.classList.toggle('actif', i === suggestionIndex));
+        items[suggestionIndex].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && suggestionIndex >= 0) {
+        e.preventDefault();
+        items[suggestionIndex].click();
+    } else if (e.key === 'Escape') {
+        boxSugg.classList.remove('actif');
+    }
+});
+
+// Fermer le dropdown quand on clique ailleurs
+document.addEventListener('click', e => {
+    if (!e.target.closest('.client-search-wrap')) {
+        boxSugg.classList.remove('actif');
+    }
+});
+
+// Si on modifie manuellement le tél, on retire le tag "existant"
+inputTel.addEventListener('input', () => {
+    const q = normalizeTel(inputTel.value);
+    const exact = CLIENTS_CACHE.find(c => normalizeTel(c.client_tel) === q);
+    if (!exact) tagExistant.style.display = 'none';
+});
+
+
+/* ══════════════════════════════════════════
    MODAL VALIDATION
 ══════════════════════════════════════════ */
 window.ouvrirValidation = function () {
     if (!panier.length) return;
     const total = panier.reduce((s, p) => s + p.prix * p.qte, 0);
     document.getElementById('mdTotal').textContent = fmt(total) + ' ' + DEVISE;
-    document.getElementById('cNom').value = '';
-    document.getElementById('cTel').value = '';
+    document.getElementById('cTel').value     = '';
+    document.getElementById('cNom').value     = '';
+    document.getElementById('cAdresse').value = '';
+    document.getElementById('cSuggestions').classList.remove('actif');
+    document.getElementById('cTagExistant').style.display = 'none';
     bsModal('mdValidation').show();
+    // Focus auto sur le téléphone (1er champ logique)
+    setTimeout(() => document.getElementById('cTel').focus(), 350);
 };
+
+
 
 /* ══════════════════════════════════════════
    BOUTON ENCAISSER
@@ -778,23 +1005,22 @@ document.getElementById('btnEncaisser').addEventListener('click', function () {
 
     const clientNom     = document.getElementById('cNom').value.trim();
     const clientTel     = document.getElementById('cTel').value.trim();
-    const panierSnapshot = panier.map(p => ({ ...p })); // copie avant reset
+    const clientAdresse = document.getElementById('cAdresse').value.trim();   // ← AJOUT
+    const panierSnapshot = panier.map(p => ({ ...p }));
 
-    // 1. Ferme le modal Bootstrap de validation
     bsModal('mdValidation').hide();
 
-    // 2. Attend 450ms (fin animation Bootstrap fade) PUIS affiche spinner et lance fetch
     setTimeout(function () {
-
-        showLoad(); // ← spinner custom visible immédiatement
+        showLoad();
 
         fetch('valider_vente.php', {
             method:  'POST',
             headers: { 'Content-Type': 'application/json' },
             body:    JSON.stringify({
-                panier:     panierSnapshot.map(p => ({ id: p.id, qte: p.qte, prix: p.prix })),
-                client_nom: clientNom,
-                client_tel: clientTel
+                panier:         panierSnapshot.map(p => ({ id: p.id, qte: p.qte, prix: p.prix })),
+                client_nom:     clientNom,
+                client_tel:     clientTel,
+                client_adresse: clientAdresse                                  // ← AJOUT
             })
         })
         .then(function (r) {
@@ -802,10 +1028,8 @@ document.getElementById('btnEncaisser').addEventListener('click', function () {
             return r.json();
         })
         .then(function (data) {
-            hideLoad(); // ← cache spinner immédiatement
-
+            hideLoad();
             if (data.success) {
-                // Met à jour les stocks dans la grille
                 panierSnapshot.forEach(function (item) {
                     const card = document.querySelector('.prod-card[data-id="' + item.id + '"]');
                     if (card) {
@@ -822,13 +1046,11 @@ document.getElementById('btnEncaisser').addEventListener('click', function () {
                     }
                 });
 
-                // Réinitialise le panier
                 panier = [];
                 renderPanier();
 
-                // Affiche le reçu (overlay custom)
-                afficherRecuOverlay(data.vente, clientNom, clientTel, panierSnapshot);
-
+                // ← MODIF : on passe l'adresse à la fonction reçu
+                afficherRecuOverlay(data.vente, clientNom, clientTel, clientAdresse, panierSnapshot);
             } else {
                 alert('❌ ' + (data.message || 'Échec de la vente.'));
             }
@@ -837,29 +1059,30 @@ document.getElementById('btnEncaisser').addEventListener('click', function () {
             hideLoad();
             alert('❌ Erreur réseau : ' + err.message);
         });
-
-    }, 450); // délai après fermeture du modal Bootstrap
+    }, 450);
 });
+
 
 /* ══════════════════════════════════════════
    GÉNÉRATION DU REÇU HTML
 ══════════════════════════════════════════ */
-function buildRecuHTML(vente, clientNom, clientTel, lignes) {
+function buildRecuHTML(vente, clientNom, clientTel, clientAdresse, lignes) {
     const logoHTML = LOGO_URL
         ? `<img src="${LOGO_URL}" class="logo-recu" alt="Logo" onerror="this.style.display='none'">`
         : '';
 
-    const clientBlock = (clientNom || clientTel) ? `
+    const clientBlock = (clientNom || clientTel || clientAdresse) ? `
         <div class="rhr"></div>
         <div class="cli">
             <span class="rb">👤 Client :</span>
-            ${clientNom ? `<div>Nom : ${esc(clientNom)}</div>` : ''}
-            ${clientTel ? `<div>Tél : ${esc(clientTel)}</div>` : ''}
+            ${clientNom     ? `<div>Nom : ${esc(clientNom)}</div>`         : ''}
+            ${clientTel     ? `<div>Tél : ${esc(clientTel)}</div>`         : ''}
+            ${clientAdresse ? `<div>Adresse : ${esc(clientAdresse)}</div>` : ''}
         </div>` : '';
 
     const lignesHTML = lignes.map(it => `
         <tr>
-            <td>${esc(it.nom)}</td>
+            <td>${esc(it.nom)}${it.promo ? ' <span style="background:#dc3545;color:#fff;padding:0 4px;border-radius:3px;font-size:9px">PROMO</span>' : ''}</td>
             <td class="tdr">${it.qte}</td>
             <td class="tdr">${fmt(it.prix)}</td>
             <td class="tdr">${fmt(it.prix * it.qte)}</td>
@@ -910,9 +1133,15 @@ function buildRecuHTML(vente, clientNom, clientTel, lignes) {
         </div>`;
 }
 
-function afficherRecuOverlay(vente, clientNom, clientTel, lignes) {
+function afficherRecuOverlay(vente, clientNom, clientTel, clientAdresse, lignes) {
     document.getElementById('recuContent').innerHTML =
-        buildRecuHTML(vente, clientNom, clientTel, lignes);
+        buildRecuHTML(vente, clientNom, clientTel, clientAdresse, lignes);
+    showRecu();
+}
+
+function afficherRecuOverlay(vente, clientNom, clientTel,clientAdresse, lignes) {
+    document.getElementById('recuContent').innerHTML =
+        buildRecuHTML(vente, clientNom, clientTel,clientAdresse, lignes);
     showRecu(); // ← affichage direct, aucune animation Bootstrap
 }
 
@@ -933,14 +1162,16 @@ window.voirRecuSit = function (venteId) {
                 }));
                 afficherRecuOverlay(
                     data.vente,
-                    data.vente.client_nom || '',
-                    data.vente.client_tel || '',
+                    data.vente.client_nom     || '',
+                    data.vente.client_tel     || '',
+                    data.vente.client_adresse || '',   // ← AJOUT
                     lignes
                 );
             }, 400);
         })
         .catch(err => alert('Erreur : ' + err.message));
 };
+
 
 /* ══════════════════════════════════════════
    SITUATION VENDEUR

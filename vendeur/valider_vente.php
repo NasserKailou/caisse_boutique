@@ -37,20 +37,22 @@ try {
         $lignes[]   = ['id' => $id, 'qte' => $qte, 'prix' => $prix, 'sous_total' => $sous_total, 'nom' => $prod['nom']];
     }
 
-    $numero     = 'VNT-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -5));
-    $client_nom = trim($input['client_nom'] ?? '');
-    $client_tel = trim($input['client_tel'] ?? '');
+    $numero         = 'VNT-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -5));
+    $client_nom     = trim($input['client_nom']     ?? '');
+    $client_tel     = trim($input['client_tel']     ?? '');
+    $client_adresse = trim($input['client_adresse'] ?? '');   // ← AJOUT
 
     $stmt = $db->prepare(
-        "INSERT INTO ventes (numero, vendeur_id, total, client_nom, client_tel, created_at)
-         VALUES (:numero, :vendeur_id, :total, :client_nom, :client_tel, NOW())"
+        "INSERT INTO ventes (numero, vendeur_id, total, client_nom, client_tel, client_adresse, created_at)
+         VALUES (:numero, :vendeur_id, :total, :client_nom, :client_tel, :client_adresse, NOW())"
     );
     $stmt->execute([
-        ':numero'     => $numero,
-        ':vendeur_id' => $_SESSION['user']['id'] ?? $_SESSION['utilisateur']['id'],
-        ':total'      => $total,
-        ':client_nom' => $client_nom,
-        ':client_tel' => $client_tel,
+        ':numero'         => $numero,
+        ':vendeur_id'     => $_SESSION['user']['id'] ?? $_SESSION['utilisateur']['id'],
+        ':total'          => $total,
+        ':client_nom'     => $client_nom,
+        ':client_tel'     => $client_tel,
+        ':client_adresse' => $client_adresse,                 // ← AJOUT
     ]);
     $vente_id = $db->lastInsertId();
 
@@ -73,17 +75,17 @@ try {
 
     $db->commit();
 
-    // Retourner les données complètes de la vente pour générer le reçu côté JS
     echo json_encode([
         'success'  => true,
         'vente_id' => $vente_id,
         'vente'    => [
-            'id'         => $vente_id,
-            'numero'     => $numero,
-            'total'      => $total,
-            'client_nom' => $client_nom,
-            'client_tel' => $client_tel,
-            'created_at' => date('Y-m-d H:i:s'),
+            'id'             => $vente_id,
+            'numero'         => $numero,
+            'total'          => $total,
+            'client_nom'     => $client_nom,
+            'client_tel'     => $client_tel,
+            'client_adresse' => $client_adresse,              // ← AJOUT
+            'created_at'     => date('Y-m-d H:i:s'),
         ]
     ]);
 

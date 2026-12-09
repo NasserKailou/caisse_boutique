@@ -50,9 +50,9 @@ if ($vendeur_id && $debut && $fin) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Situation d'un agent</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
-    <link rel="stylesheet" href="https://cdn.datatables.net/1.13.8/css/dataTables.bootstrap5.min.css">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+    <link rel="stylesheet" href="../assets/css/bootstrap.min.css">
+    <link rel="stylesheet" href="../assets/css/dataTables.bootstrap5.min.css">
+    <link rel="stylesheet" href="../assets/css/all.min.css">
     <style>
         body { background:#f0f2f5; font-family:'Segoe UI',sans-serif; }
         .page-header { background:linear-gradient(135deg,#1e3a5f,#2d6a9f); color:#fff; padding:1.2rem 1.5rem; margin-bottom:1.5rem; }
@@ -243,15 +243,15 @@ if ($vendeur_id && $debut && $fin) {
     <?php endif; ?>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-<script src="https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"></script>
-<script src="https://cdn.datatables.net/1.13.8/js/dataTables.bootstrap5.min.js"></script>
+<script src="../assets/js/bootstrap.bundle.min.js"></script>
+<script src="../assets/js/jquery-3.7.1.min.js"></script>
+<script src="../assets/js/jquery.dataTables.min.js"></script>
+<script src="../assets/js/dataTables.bootstrap5.min.js"></script>
 <script>
 $(document).ready(function() {
     <?php if ($ventes): ?>
     $('#tableSitAgent').DataTable({
-        language: { url:'https://cdn.datatables.net/plug-ins/1.13.8/i18n/fr-FR.json' },
+        language: { url:'https://cdn.datatables.net/plug-ins/1.13.8/i18n/fr-FRj.son' },
         pageLength: 25,
         order: [[2, 'desc']],
         columnDefs: [{ orderable:false, targets:[7] }]
