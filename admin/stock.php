@@ -1,600 +1,175 @@
 <?php
-require_once '../config/database.php';
-require_once '../includes/session.php';
-exigerAdmin();
-
+/**
+ * Stock : réception de marchandise (scan), ajustement, inventaire, historique des mouvements.
+ */
+require_once __DIR__ . '/../includes/bootstrap.php';
+require_once __DIR__ . '/../includes/layout.php';
+require_once __DIR__ . '/../includes/ventes.php';
+$u  = exiger_role('admin');
 $db = getDB();
-$config = $db->query('SELECT * FROM config_boutique LIMIT 1')->fetch();
-$config_side = $config; $config_head = $config; $page_title = 'Stocks';
-$user = utilisateurConnecte();
 
-/* =======================================================
-   TRAITEMENT POST — création / modification / suppression
-   ======================================================= */
+// Recherche AJAX d'un produit pour le formulaire (scan ou nom)
+if (isset($_GET['chercher'])) {
+    $_SERVER['HTTP_ACCEPT'] = 'application/json';
+    $code = trim((string) $_GET['chercher']);
+    $res = decoder_code($code);
+    json_reponse(['ok' => true, 'produits' => $res ? [produit_public($res['produit'])] : rechercher_produits($code, 8)]);
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    verifierCsrf();
-    $action = $_POST['action'] ?? 'create';
-
-    try {
-        /* ---------- CREATION ---------- */
-        if ($action === 'create') {
-            $pid = (int)($_POST['produit_id'] ?? 0);
-            $qte = (int)($_POST['quantite'] ?? 0);
-            $com = trim($_POST['commentaire'] ?? '');
-
-            if ($pid <= 0 || $qte <= 0) {
-                flash('Donnees invalides.', 'danger');
-            } else {
-                $db->beginTransaction();
-                $db->prepare('INSERT INTO entrees_stock (produit_id,quantite,commentaire,admin_id)
-                              VALUES (:p,:q,:c,:a)')
-                   ->execute([':p'=>$pid, ':q'=>$qte, ':c'=>$com, ':a'=>$user['id']]);
-                $db->prepare('UPDATE produits SET stock_actuel = stock_actuel + :q WHERE id = :p')
-                   ->execute([':q'=>$qte, ':p'=>$pid]);
-                $db->commit();
-                flash("Entree enregistree : +$qte unites.");
-            }
-        }
-
-        /* ---------- MODIFICATION ---------- */
-        elseif ($action === 'update') {
-            $eid    = (int)($_POST['entree_id'] ?? 0);
-            $newQte = (int)($_POST['quantite'] ?? 0);
-            $newCom = trim($_POST['commentaire'] ?? '');
-
-            if ($eid <= 0 || $newQte <= 0) {
-                flash('Donnees invalides.', 'danger');
-            } else {
-                $db->beginTransaction();
-                $stmt = $db->prepare('SELECT produit_id, quantite FROM entrees_stock WHERE id = :id FOR UPDATE');
-                $stmt->execute([':id'=>$eid]);
-                $entree = $stmt->fetch();
-
-                if (!$entree) {
-                    $db->rollBack();
-                    flash('Entree introuvable.', 'danger');
-                } else {
-                    $delta = $newQte - (int)$entree['quantite'];
-
-                    $stockStmt = $db->prepare('SELECT stock_actuel FROM produits WHERE id = :p FOR UPDATE');
-                    $stockStmt->execute([':p'=>$entree['produit_id']]);
-                    $stockActuel = (int)$stockStmt->fetchColumn();
-
-                    if ($stockActuel + $delta < 0) {
-                        $db->rollBack();
-                        flash("Modification impossible : le stock deviendrait negatif (stock actuel : $stockActuel).", 'danger');
-                    } else {
-                        $db->prepare('UPDATE entrees_stock SET quantite = :q, commentaire = :c WHERE id = :id')
-                           ->execute([':q'=>$newQte, ':c'=>$newCom, ':id'=>$eid]);
-                        $db->prepare('UPDATE produits SET stock_actuel = stock_actuel + :d WHERE id = :p')
-                           ->execute([':d'=>$delta, ':p'=>$entree['produit_id']]);
-                        $db->commit();
-                        flash("Entree modifiee (ajustement : ".($delta>=0?'+':'').$delta." unites).");
-                    }
-                }
-            }
-        }
-
-        /* ---------- SUPPRESSION ---------- */
-        elseif ($action === 'delete') {
-            $eid = (int)($_POST['entree_id'] ?? 0);
-            if ($eid <= 0) {
-                flash('Entree invalide.', 'danger');
-            } else {
-                $db->beginTransaction();
-                $stmt = $db->prepare('SELECT produit_id, quantite FROM entrees_stock WHERE id = :id FOR UPDATE');
-                $stmt->execute([':id'=>$eid]);
-                $entree = $stmt->fetch();
-
-                if (!$entree) {
-                    $db->rollBack();
-                    flash('Entree introuvable.', 'danger');
-                } else {
-                    $stockStmt = $db->prepare('SELECT stock_actuel FROM produits WHERE id = :p FOR UPDATE');
-                    $stockStmt->execute([':p'=>$entree['produit_id']]);
-                    $stockActuel = (int)$stockStmt->fetchColumn();
-
-                    if ($stockActuel - (int)$entree['quantite'] < 0) {
-                        $db->rollBack();
-                        flash("Suppression impossible : produits deja sortis du stock.", 'danger');
-                    } else {
-                        $db->prepare('UPDATE produits SET stock_actuel = stock_actuel - :q WHERE id = :p')
-                           ->execute([':q'=>$entree['quantite'], ':p'=>$entree['produit_id']]);
-                        $db->prepare('DELETE FROM entrees_stock WHERE id = :id')
-                           ->execute([':id'=>$eid]);
-                        $db->commit();
-                        flash('Entree supprimee.');
-                    }
-                }
-            }
-        }
-    } catch (Exception $e) {
-        if ($db->inTransaction()) $db->rollBack();
-        flash('Erreur : '.$e->getMessage(), 'danger');
+    csrf_verifier();
+    $id    = (int) ($_POST['produit_id'] ?? 0);
+    $type  = $_POST['type'] ?? '';
+    $qte   = (float) str_replace([' ', ','], ['', '.'], (string) ($_POST['quantite'] ?? '0'));
+    $ref   = mb_substr(trim((string) ($_POST['reference'] ?? '')), 0, 40) ?: null;
+    $com   = mb_substr(trim((string) ($_POST['commentaire'] ?? '')), 0, 255) ?: null;
+    $st = $db->prepare('SELECT * FROM produits WHERE id = ?');
+    $st->execute([$id]);
+    $p = $st->fetch();
+    if (!$p) {
+        flash('Choisissez un produit.', 'danger');
+    } elseif (!in_array($type, ['entree', 'ajustement', 'inventaire'], true)) {
+        flash('Type de mouvement invalide.', 'danger');
+    } elseif ($type === 'entree' && $qte <= 0) {
+        flash('La quantité reçue doit être positive.', 'danger');
+    } elseif ($type === 'ajustement' && ($qte == 0 || !$com)) {
+        flash('Un ajustement demande une quantité (+/−) et un motif (casse, péremption…).', 'danger');
+    } elseif ($type === 'inventaire' && $qte < 0) {
+        flash('Le stock compté ne peut pas être négatif.', 'danger');
+    } else {
+        $db->beginTransaction();
+        $delta = $type === 'inventaire' ? $qte - (float) $p['stock'] : $qte;
+        $apres = mouvement_stock($id, $type, $delta, $ref, $com ?? ($type === 'inventaire' ? 'Comptage : ' . fmt_qte($qte, $p['unite']) : null), $u['id']);
+        $db->commit();
+        audit('stock_' . $type, "{$p['nom']} : " . ($delta >= 0 ? '+' : '') . $delta);
+        flash("{$p['nom']} : stock " . fmt_qte($apres, $p['unite']) . ' (' . ($delta >= 0 ? '+' : '') . fmt_qte($delta, $p['unite']) . ').');
     }
-
-    header('Location: stock.php'); exit;
+    rediriger('admin/stock.php' . ($id ? '?produit=' . $id : ''));
 }
 
-/* =======================================================
-   LECTURE
-   ======================================================= */
-$produits = $db->query('SELECT id, nom, stock_actuel
-                        FROM produits
-                        WHERE actif = 1
-                        ORDER BY nom')->fetchAll();
+$fProd = (int) ($_GET['produit'] ?? 0);
+$fType = (string) ($_GET['type'] ?? '');
+$where = ['1=1']; $args = [];
+if ($fProd) { $where[] = 'm.produit_id = ?'; $args[] = $fProd; }
+if ($fType) { $where[] = 'm.type = ?'; $args[] = $fType; }
+$st = $db->prepare('SELECT m.*, p.nom, p.unite, u.prenom FROM mouvements_stock m JOIN produits p ON p.id = m.produit_id
+                    LEFT JOIN utilisateurs u ON u.id = m.utilisateur_id WHERE ' . implode(' AND ', $where) . ' ORDER BY m.id DESC LIMIT 200');
+$st->execute($args);
+$mvts = $st->fetchAll();
+$alertes = $db->query('SELECT id, nom, stock, stock_alerte, unite, prix_achat FROM produits WHERE actif = 1 AND stock <= stock_alerte ORDER BY stock')->fetchAll();
+$valeur = (float) $db->query('SELECT COALESCE(SUM(GREATEST(stock, 0) * prix_achat), 0) FROM produits WHERE actif = 1')->fetchColumn();
+$prodSel = null;
+if ($fProd) { $s = $db->prepare('SELECT * FROM produits WHERE id = ?'); $s->execute([$fProd]); $prodSel = $s->fetch(); }
 
-$historique = $db->query('SELECT e.*, p.nom AS pnom, u.prenom, u.nom AS unom
-                          FROM entrees_stock e
-                          JOIN produits p ON p.id = e.produit_id
-                          JOIN utilisateurs u ON u.id = e.admin_id
-                          ORDER BY e.created_at DESC
-                          LIMIT 50')->fetchAll();
-
-require_once '../includes/admin_head.php';
-require_once '../includes/sidebar.php';
+$libTypes = ['entree' => ['Réception', 'pastille-ok'], 'vente' => ['Vente', 'pastille-neutre'], 'retour' => ['Retour (avoir)', 'pastille-attente'],
+             'ajustement' => ['Ajustement', 'pastille-ko'], 'inventaire' => ['Inventaire', 'pastille-neutre']];
+layout_debut('Stock', 'stock');
 ?>
-<style>
-  .stock-card-header{background:linear-gradient(135deg,#1a237e,#1565c0);}
-  .stock-search-wrap{position:relative;}
-  .stock-search-wrap .bi-search{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:#6c757d;z-index:2;}
-  .stock-search-wrap input{padding-left:36px;}
-  .stock-list-item{transition:background .15s;}
-  .stock-list-item:hover{background:#f1f5f9;}
-  .stock-badge{min-width:48px;text-align:center;font-weight:600;}
-  .table-historique td{vertical-align:middle;}
-  .btn-icon{width:32px;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;}
+<div class="row g-3 mb-3">
+    <div class="col-md-4"><div class="kpi"><div class="kpi-label"><i class="bi bi-cash-stack" aria-hidden="true"></i>Valeur du stock (prix d'achat)</div><div class="kpi-val"><?= money($valeur) ?></div></div></div>
+    <div class="col-md-4"><div class="kpi <?= $alertes ? 'kpi-alerte' : '' ?>"><div class="kpi-label"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>Produits sous le seuil</div><div class="kpi-val"><?= count($alertes) ?></div></div></div>
+    <div class="col-md-4"><div class="kpi"><div class="kpi-label"><i class="bi bi-boxes" aria-hidden="true"></i>Inventaire</div><div class="kpi-sub mt-2">Choisissez « Inventaire » et saisissez la quantité comptée : l'écart est enregistré.</div></div></div>
+</div>
 
-  /* ===== Autocomplete personnalisé ===== */
-  .autocomplete-box{
-    position:absolute;
-    top:100%;
-    left:0;
-    right:0;
-    z-index:1050;
-    background:#fff;
-    border:1px solid #dee2e6;
-    border-radius:.375rem;
-    box-shadow:0 6px 18px rgba(0,0,0,.12);
-    max-height:280px;
-    overflow-y:auto;
-    margin-top:2px;
-    display:none;
-  }
-  .autocomplete-box.show{display:block;}
-  .autocomplete-item{
-    padding:8px 12px;
-    cursor:pointer;
-    display:flex;
-    justify-content:space-between;
-    align-items:center;
-    border-bottom:1px solid #f1f1f1;
-    font-size:.9rem;
-  }
-  .autocomplete-item:last-child{border-bottom:none;}
-  .autocomplete-item:hover,
-  .autocomplete-item.active{background:#e7f1ff;}
-  .autocomplete-item .ac-nom{flex:1;color:#212529;}
-  .autocomplete-item .ac-stock{
-    font-weight:600;
-    font-size:.78rem;
-    padding:2px 8px;
-    border-radius:10px;
-    margin-left:8px;
-    white-space:nowrap;
-  }
-  .ac-stock.ok    {background:#d1e7dd;color:#0f5132;}
-  .ac-stock.low   {background:#fff3cd;color:#664d03;}
-  .ac-stock.empty {background:#f8d7da;color:#842029;}
-  .autocomplete-empty{padding:10px 12px;color:#6c757d;font-style:italic;font-size:.85rem;text-align:center;}
-  mark.ac-hl{background:#fff3a0;padding:0;}
-</style>
-
-<div class="main-content">
-  <div class="topbar">
-    <h5 class="mb-0 fw-bold text-primary">
-      <i class="bi bi-archive me-2"></i>Entrees de Stock
-    </h5>
-  </div>
-
-  <?= afficherFlash() ?>
-
-  <div class="row g-4">
-    <!-- ============ COLONNE GAUCHE ============ -->
-    <div class="col-lg-4">
-
-      <!-- Formulaire nouvelle entrée -->
-      <div class="card shadow-sm">
-        <div class="card-header border-0 py-3 stock-card-header">
-          <h6 class="text-white fw-bold mb-0">
-            <i class="bi bi-plus-circle me-2"></i>Nouvelle Entree
-          </h6>
-        </div>
-        <div class="card-body">
-          <form method="POST" id="formEntree" autocomplete="off">
-            <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>">
-            <input type="hidden" name="action" value="create">
-            <input type="hidden" name="produit_id" id="produit_id" required>
-
-            <div class="mb-3 position-relative">
-              <label class="form-label fw-semibold">Produit *</label>
-              <div class="stock-search-wrap">
-                <i class="bi bi-search"></i>
-                <input type="text"
-                       id="produit_search"
-                       class="form-control"
-                       placeholder="Cliquez ou tapez les premieres lettres..."
-                       autocomplete="off"
-                       required>
-                <div class="autocomplete-box" id="autocomplete_box" role="listbox"></div>
-              </div>
-              <small class="text-muted" id="stock_info"></small>
+<div class="row g-3">
+    <div class="col-xl-4">
+        <form method="post" class="carte" id="f-mvt">
+            <div class="carte-tete"><i class="bi bi-box-arrow-in-down" aria-hidden="true"></i><h2>Mouvement de stock</h2></div>
+            <div class="carte-corps">
+                <?= csrf_field() ?>
+                <input type="hidden" name="produit_id" id="produit_id" value="<?= (int) ($prodSel['id'] ?? 0) ?>">
+                <label class="form-label" for="cherche">Produit (scan ou nom)</label>
+                <div class="position-relative mb-2">
+                    <input class="form-control form-control-lg" id="cherche" autocomplete="off" placeholder="Scannez le produit…" value="<?= e($prodSel['nom'] ?? '') ?>" <?= $prodSel ? '' : 'autofocus' ?>>
+                    <div class="list-group position-absolute w-100 shadow" id="resultats" style="z-index:10"></div>
+                </div>
+                <div class="small text-secondary mb-3" id="info-prod"><?= $prodSel ? 'Stock actuel : <strong>' . e(fmt_qte($prodSel['stock'], $prodSel['unite'])) . '</strong>' : '' ?></div>
+                <fieldset class="mb-3">
+                    <legend class="form-label">Type</legend>
+                    <div class="btn-group w-100" role="group">
+                        <input type="radio" class="btn-check" name="type" id="t-entree" value="entree" checked><label class="btn btn-outline-primary" for="t-entree">Réception</label>
+                        <input type="radio" class="btn-check" name="type" id="t-ajust" value="ajustement"><label class="btn btn-outline-primary" for="t-ajust">Ajustement</label>
+                        <input type="radio" class="btn-check" name="type" id="t-inv" value="inventaire"><label class="btn btn-outline-primary" for="t-inv">Inventaire</label>
+                    </div>
+                </fieldset>
+                <label class="form-label" for="quantite" id="lbl-qte">Quantité reçue</label>
+                <input class="form-control form-control-lg text-end mb-1" id="quantite" name="quantite" inputmode="decimal" required>
+                <div class="form-text mb-3" id="aide-qte">Nombre d'unités (ou kg) livrées.</div>
+                <label class="form-label" for="reference">Référence <span class="fw-normal text-secondary">(bon de livraison, facture fournisseur)</span></label>
+                <input class="form-control mb-3" id="reference" name="reference" maxlength="40">
+                <label class="form-label" for="commentaire">Commentaire / motif</label>
+                <input class="form-control mb-3" id="commentaire" name="commentaire" maxlength="255">
+                <button class="btn btn-primary w-100 btn-lg"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer le mouvement</button>
             </div>
+        </form>
 
-            <div class="mb-3">
-              <label class="form-label fw-semibold">Quantite *</label>
-              <input type="number" name="quantite" class="form-control" min="1" required>
-            </div>
-
-            <div class="mb-3">
-              <label class="form-label fw-semibold">Commentaire / N BL</label>
-              <input type="text" name="commentaire" class="form-control" placeholder="ex: BL-2026-001">
-            </div>
-
-            <button type="submit" class="btn btn-primary w-100">
-              <i class="bi bi-plus-lg me-1"></i>Enregistrer
-            </button>
-          </form>
-        </div>
-      </div>
-
-      <!-- Etat du stock -->
-      <div class="card shadow-sm mt-3">
-        <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center">
-          <h6 class="fw-bold text-primary mb-0">
-            <i class="bi bi-boxes me-2"></i>Etat du Stock
-          </h6>
-          <span class="badge bg-secondary"><?= count($produits) ?> produits</span>
-        </div>
-        <div class="card-body p-2">
-          <input type="text" id="filtre_stock" class="form-control form-control-sm mb-2"
-                 placeholder="Filtrer la liste...">
-          <ul class="list-group list-group-flush" id="liste_stock"
-              style="max-height:380px;overflow-y:auto;">
-            <?php foreach ($produits as $p):
-              $c = $p['stock_actuel'] <= 0 ? 'danger'
-                 : ($p['stock_actuel'] <= 5 ? 'warning' : 'success'); ?>
-              <li class="list-group-item stock-list-item d-flex justify-content-between align-items-center py-2"
-                  data-nom="<?= htmlspecialchars(strtolower($p['nom'])) ?>">
-                <small class="text-truncate me-2"><?= htmlspecialchars($p['nom']) ?></small>
-                <span class="badge bg-<?= $c ?> stock-badge"><?= $p['stock_actuel'] ?></span>
-              </li>
+        <section class="carte mt-3">
+            <div class="carte-tete"><h2>À réapprovisionner</h2></div>
+            <?php if (!$alertes): ?><div class="vide"><i class="bi bi-check2-circle" aria-hidden="true"></i>Rien à signaler.</div><?php else: ?>
+            <table class="table table-hover"><tbody>
+            <?php foreach ($alertes as $a): ?>
+                <tr><td><a class="fw-semibold" href="?produit=<?= (int) $a['id'] ?>"><?= e($a['nom']) ?></a></td>
+                    <td class="num <?= $a['stock'] <= 0 ? 'text-danger' : 'text-warning' ?> fw-bold"><?= e(fmt_qte($a['stock'], $a['unite'])) ?></td></tr>
             <?php endforeach; ?>
-          </ul>
-        </div>
-      </div>
+            </tbody></table><?php endif; ?>
+        </section>
     </div>
 
-    <!-- ============ COLONNE DROITE ============ -->
-    <div class="col-lg-8">
-      <div class="card shadow-sm">
-        <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center">
-          <h6 class="fw-bold text-primary mb-0">
-            <i class="bi bi-clock-history me-2"></i>Historique (50 dernieres)
-          </h6>
-          <input type="text" id="filtre_histo" class="form-control form-control-sm w-auto"
-                 placeholder="Rechercher dans l'historique...">
-        </div>
-        <div class="card-body p-0">
-          <div class="table-responsive">
-            <table class="table table-hover table-striped mb-0 table-historique">
-              <thead class="table-dark">
-                <tr>
-                  <th>Date</th>
-                  <th>Produit</th>
-                  <th class="text-center">Qte</th>
-                  <th>Commentaire</th>
-                  <th>Admin</th>
-                  <th class="text-center">Actions</th>
-                </tr>
-              </thead>
-              <tbody id="tbody_histo">
-                <?php foreach ($historique as $e): ?>
-                  <tr data-search="<?= htmlspecialchars(strtolower($e['pnom'].' '.$e['commentaire'].' '.$e['prenom'].' '.$e['unom'])) ?>">
-                    <td><small><?= date('d/m/Y H:i', strtotime($e['created_at'])) ?></small></td>
-                    <td class="fw-semibold"><?= htmlspecialchars($e['pnom']) ?></td>
-                    <td class="text-center">
-                      <span class="badge bg-success fs-6">+<?= $e['quantite'] ?></span>
-                    </td>
-                    <td><small class="text-muted"><?= htmlspecialchars($e['commentaire'] ?: '--') ?></small></td>
-                    <td><small><?= htmlspecialchars($e['prenom'].' '.$e['unom']) ?></small></td>
-                    <td class="text-center">
-                      <button type="button"
-                              class="btn btn-sm btn-outline-primary btn-icon me-1"
-                              title="Modifier"
-                              data-bs-toggle="modal"
-                              data-bs-target="#modalEdit"
-                              data-id="<?= $e['id'] ?>"
-                              data-produit="<?= htmlspecialchars($e['pnom']) ?>"
-                              data-qte="<?= $e['quantite'] ?>"
-                              data-com="<?= htmlspecialchars($e['commentaire']) ?>">
-                        <i class="bi bi-pencil"></i>
-                      </button>
-                      <form method="POST" class="d-inline form-delete">
-                        <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>">
-                        <input type="hidden" name="action" value="delete">
-                        <input type="hidden" name="entree_id" value="<?= $e['id'] ?>">
-                        <button type="submit"
-                                class="btn btn-sm btn-outline-danger btn-icon"
-                                title="Supprimer">
-                          <i class="bi bi-trash"></i>
-                        </button>
-                      </form>
-                    </td>
-                  </tr>
+    <div class="col-xl-8">
+        <section class="carte">
+            <div class="carte-tete">
+                <h2>Mouvements<?= $prodSel ? ' — ' . e($prodSel['nom']) : '' ?></h2>
+                <form class="ms-auto d-flex gap-2" method="get">
+                    <?php if ($fProd): ?><input type="hidden" name="produit" value="<?= $fProd ?>"><?php endif; ?>
+                    <label class="visually-hidden" for="ftype">Type</label>
+                    <select class="form-select form-select-sm" id="ftype" name="type" onchange="this.form.submit()">
+                        <option value="">Tous les types</option>
+                        <?php foreach ($libTypes as $k => [$l]): ?><option value="<?= $k ?>" <?= $fType === $k ? 'selected' : '' ?>><?= $l ?></option><?php endforeach; ?>
+                    </select>
+                    <?php if ($fProd || $fType): ?><a class="btn btn-sm btn-outline-secondary text-nowrap" href="?">Tout afficher</a><?php endif; ?>
+                </form>
+            </div>
+            <div class="table-responsive"><table class="table table-hover">
+                <thead><tr><th>Date</th><th>Produit</th><th>Type</th><th class="num">Quantité</th><th class="num">Stock après</th><th>Référence</th><th>Par</th></tr></thead>
+                <tbody>
+                <?php foreach ($mvts as $m): [$lib, $cls] = $libTypes[$m['type']]; ?>
+                    <tr>
+                        <td class="small text-nowrap"><?= e(fmt_date($m['created_at'])) ?></td>
+                        <td><a href="?produit=<?= (int) $m['produit_id'] ?>"><?= e($m['nom']) ?></a></td>
+                        <td><span class="pastille <?= $cls ?>"><?= $lib ?></span></td>
+                        <td class="num fw-bold <?= $m['quantite'] < 0 ? 'text-danger' : 'text-success' ?>"><?= $m['quantite'] > 0 ? '+' : '' ?><?= e(fmt_qte($m['quantite'], $m['unite'])) ?></td>
+                        <td class="num"><?= e(fmt_qte($m['stock_apres'], $m['unite'])) ?></td>
+                        <td class="small"><span class="mono"><?= e($m['reference']) ?></span><?= $m['commentaire'] ? '<div class="text-secondary">' . e($m['commentaire']) . '</div>' : '' ?></td>
+                        <td class="small"><?= e($m['prenom']) ?></td>
+                    </tr>
                 <?php endforeach; ?>
-                <?php if (empty($historique)): ?>
-                  <tr><td colspan="6" class="text-center text-muted py-4">Aucune entree.</td></tr>
-                <?php endif; ?>
-              </tbody>
+                </tbody>
             </table>
-          </div>
-        </div>
-      </div>
+            <?php if (!$mvts): ?><div class="vide"><i class="bi bi-arrow-left-right" aria-hidden="true"></i>Aucun mouvement.</div><?php endif; ?>
+            </div>
+        </section>
     </div>
-  </div>
 </div>
-
-<!-- ============ MODAL MODIFICATION ============ -->
-<div class="modal fade" id="modalEdit" tabindex="-1">
-  <div class="modal-dialog">
-    <div class="modal-content">
-      <form method="POST">
-        <div class="modal-header stock-card-header">
-          <h6 class="modal-title text-white fw-bold">
-            <i class="bi bi-pencil-square me-2"></i>Modifier l'entree
-          </h6>
-          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-        </div>
-        <div class="modal-body">
-          <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>">
-          <input type="hidden" name="action" value="update">
-          <input type="hidden" name="entree_id" id="edit_id">
-
-          <div class="mb-3">
-            <label class="form-label fw-semibold">Produit</label>
-            <input type="text" id="edit_produit" class="form-control" disabled>
-          </div>
-          <div class="mb-3">
-            <label class="form-label fw-semibold">Quantite *</label>
-            <input type="number" name="quantite" id="edit_qte" class="form-control" min="1" required>
-            <small class="text-muted">Le stock du produit sera ajuste automatiquement.</small>
-          </div>
-          <div class="mb-3">
-            <label class="form-label fw-semibold">Commentaire / N BL</label>
-            <input type="text" name="commentaire" id="edit_com" class="form-control">
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annuler</button>
-          <button type="submit" class="btn btn-primary">
-            <i class="bi bi-check-lg me-1"></i>Enregistrer
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
-
-<script src="../assets/js/bootstrap.bundle.min.js"></script>
+<?php layout_fin(<<<'JS'
 <script>
-/* =========================================================
-   AUTOCOMPLETE PRODUIT PERSONNALISE
-   - Au focus / clic : affiche TOUS les produits avec stock
-   - A la saisie : filtre dynamiquement
-   - Navigation clavier : ↑ ↓ Entrée Échap
-   ========================================================= */
-const produits = [
-  <?php foreach ($produits as $p): ?>
-  { id: <?= $p['id'] ?>, nom: <?= json_encode($p['nom']) ?>, stock: <?= (int)$p['stock_actuel'] ?> },
-  <?php endforeach; ?>
-];
-
-const inputSearch = document.getElementById('produit_search');
-const inputId     = document.getElementById('produit_id');
-const stockInfo   = document.getElementById('stock_info');
-const acBox       = document.getElementById('autocomplete_box');
-let   acIndex     = -1; // index de l'élément surligné au clavier
-
-/* Échappement HTML pour éviter toute injection */
-function escapeHtml(str) {
-  return String(str).replace(/[&<>"']/g, m => ({
-    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-  }[m]));
-}
-
-/* Surligne la portion correspondant à la requête */
-function highlight(nom, query) {
-  const safe = escapeHtml(nom);
-  if (!query) return safe;
-  const q = query.trim();
-  if (!q) return safe;
-  const re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
-  return safe.replace(re, '<mark class="ac-hl">$1</mark>');
-}
-
-/* Classe CSS du badge stock */
-function stockClass(s) {
-  if (s <= 0)  return 'empty';
-  if (s <= 5)  return 'low';
-  return 'ok';
-}
-
-/* Construit et affiche la liste des suggestions */
-function renderSuggestions(query) {
-  const q = (query || '').trim().toLowerCase();
-  const list = q
-    ? produits.filter(p => p.nom.toLowerCase().includes(q))
-    : produits.slice(); // tout afficher si vide
-
-  acBox.innerHTML = '';
-  acIndex = -1;
-
-  if (list.length === 0) {
-    acBox.innerHTML = '<div class="autocomplete-empty"><i class="bi bi-emoji-frown"></i> Aucun produit trouve</div>';
-    acBox.classList.add('show');
-    return;
-  }
-
-  list.forEach((p, i) => {
-    const div = document.createElement('div');
-    div.className = 'autocomplete-item';
-    div.setAttribute('role', 'option');
-    div.dataset.id    = p.id;
-    div.dataset.nom   = p.nom;
-    div.dataset.stock = p.stock;
-    div.innerHTML = `
-      <span class="ac-nom">${highlight(p.nom, q)}</span>
-      <span class="ac-stock ${stockClass(p.stock)}">Stock : ${p.stock}</span>
-    `;
-    div.addEventListener('mousedown', (e) => {
-      // mousedown plutôt que click pour éviter le blur avant le clic
-      e.preventDefault();
-      selectProduit(p);
-    });
-    acBox.appendChild(div);
-  });
-
-  acBox.classList.add('show');
-}
-
-/* Sélectionne un produit */
-function selectProduit(p) {
-  inputSearch.value = p.nom;
-  inputId.value     = p.id;
-  const cls = stockClass(p.stock);
-  const color = cls === 'empty' ? 'text-danger' : (cls === 'low' ? 'text-warning' : 'text-success');
-  stockInfo.innerHTML = `<i class="bi bi-info-circle"></i> Stock actuel : <strong class="${color}">${p.stock}</strong>`;
-  hideSuggestions();
-}
-
-function hideSuggestions() {
-  acBox.classList.remove('show');
-  acIndex = -1;
-}
-
-/* Met en surbrillance l'élément à l'index donné */
-function setActive(idx) {
-  const items = acBox.querySelectorAll('.autocomplete-item');
-  items.forEach(el => el.classList.remove('active'));
-  if (idx >= 0 && idx < items.length) {
-    items[idx].classList.add('active');
-    items[idx].scrollIntoView({ block: 'nearest' });
-    acIndex = idx;
-  }
-}
-
-/* --- Événements input --- */
-inputSearch.addEventListener('focus', () => {
-  renderSuggestions(inputSearch.value);
-});
-
-inputSearch.addEventListener('click', () => {
-  renderSuggestions(inputSearch.value);
-});
-
-inputSearch.addEventListener('input', () => {
-  // Si la valeur ne correspond plus exactement, on invalide l'ID
-  const v = inputSearch.value.trim().toLowerCase();
-  const exact = produits.find(p => p.nom.toLowerCase() === v);
-  if (exact) {
-    inputId.value = exact.id;
-    const cls = stockClass(exact.stock);
-    const color = cls === 'empty' ? 'text-danger' : (cls === 'low' ? 'text-warning' : 'text-success');
-    stockInfo.innerHTML = `<i class="bi bi-info-circle"></i> Stock actuel : <strong class="${color}">${exact.stock}</strong>`;
-  } else {
-    inputId.value = '';
-    stockInfo.textContent = '';
-  }
-  renderSuggestions(inputSearch.value);
-});
-
-/* --- Navigation clavier --- */
-inputSearch.addEventListener('keydown', (e) => {
-  const items = acBox.querySelectorAll('.autocomplete-item');
-  if (!acBox.classList.contains('show') || items.length === 0) return;
-
-  if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    setActive((acIndex + 1) % items.length);
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    setActive((acIndex - 1 + items.length) % items.length);
-  } else if (e.key === 'Enter') {
-    if (acIndex >= 0) {
-      e.preventDefault();
-      const el = items[acIndex];
-      selectProduit({
-        id: parseInt(el.dataset.id, 10),
-        nom: el.dataset.nom,
-        stock: parseInt(el.dataset.stock, 10)
-      });
-    }
-  } else if (e.key === 'Escape') {
-    hideSuggestions();
-  }
-});
-
-/* Fermeture si clic en dehors */
-document.addEventListener('click', (e) => {
-  if (!e.target.closest('.stock-search-wrap')) {
-    hideSuggestions();
-  }
-});
-
-/* --- Validation du formulaire --- */
-document.getElementById('formEntree').addEventListener('submit', (e) => {
-  if (!inputId.value) {
-    e.preventDefault();
-    alert('Veuillez selectionner un produit valide dans la liste.');
-    inputSearch.focus();
-    renderSuggestions(inputSearch.value);
-  }
-});
-
-/* ---- Filtre liste etat du stock ---- */
-document.getElementById('filtre_stock').addEventListener('input', (e) => {
-  const q = e.target.value.toLowerCase();
-  document.querySelectorAll('#liste_stock li').forEach(li => {
-    li.style.display = li.dataset.nom.includes(q) ? '' : 'none';
-  });
-});
-
-/* ---- Filtre historique ---- */
-document.getElementById('filtre_histo').addEventListener('input', (e) => {
-  const q = e.target.value.toLowerCase();
-  document.querySelectorAll('#tbody_histo tr').forEach(tr => {
-    if (!tr.dataset.search) return;
-    tr.style.display = tr.dataset.search.includes(q) ? '' : 'none';
-  });
-});
-
-/* ---- Modal édition : remplissage ---- */
-document.getElementById('modalEdit').addEventListener('show.bs.modal', (ev) => {
-  const btn = ev.relatedTarget;
-  document.getElementById('edit_id').value      = btn.dataset.id;
-  document.getElementById('edit_produit').value = btn.dataset.produit;
-  document.getElementById('edit_qte').value     = btn.dataset.qte;
-  document.getElementById('edit_com').value     = btn.dataset.com;
-});
-
-/* ---- Confirmation suppression ---- */
-document.querySelectorAll('.form-delete').forEach(f => {
-  f.addEventListener('submit', (e) => {
-    if (!confirm('Supprimer cette entree ? Le stock sera diminue en consequence.')) {
-      e.preventDefault();
-    }
-  });
-});
+(() => {
+    const champ = document.getElementById('cherche'), res = document.getElementById('resultats'), id = document.getElementById('produit_id'), info = document.getElementById('info-prod');
+    let timer, liste = [];
+    const fmt = (q, u) => u === 'piece' ? q : q.toLocaleString('fr-FR', { minimumFractionDigits: 3 }) + (u === 'kg' ? ' kg' : ' L');
+    const choisir = (p) => { id.value = p.id; champ.value = p.nom; res.innerHTML = ''; info.innerHTML = 'Stock actuel : <strong>' + fmt(p.stock, p.unite) + '</strong>'; document.getElementById('quantite').focus(); };
+    const chercher = async (q, auto) => {
+        const r = await fetch('?chercher=' + encodeURIComponent(q), { headers: { Accept: 'application/json' } }).then(r => r.json());
+        liste = r.produits || [];
+        if (auto && liste.length === 1) { choisir(liste[0]); return; }
+        res.innerHTML = liste.map((p, i) => `<button type="button" class="list-group-item list-group-item-action" data-i="${i}">${p.nom.replace(/</g, '&lt;')} <small class="text-secondary">${p.code_barre || ''}</small></button>`).join('')
+            || (q.length > 1 ? '<div class="list-group-item text-secondary">Aucun produit</div>' : '');
+    };
+    champ.addEventListener('input', () => { id.value = 0; clearTimeout(timer); const q = champ.value.trim(); if (q.length >= 2 && !/^\d+$/.test(q)) timer = setTimeout(() => chercher(q, false), 200); });
+    champ.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const q = champ.value.trim(); if (q) chercher(q, true); } });
+    res.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) choisir(liste[+b.dataset.i]); });
+    const aides = { entree: ['Quantité reçue', "Nombre d'unités (ou kg) livrées."], ajustement: ['Correction (+ ou −)', 'Ex. −2 pour 2 articles cassés. Motif obligatoire.'], inventaire: ['Quantité comptée en rayon', "Le stock sera remplacé par ce nombre ; l'écart est tracé."] };
+    document.querySelectorAll('[name=type]').forEach(r => r.addEventListener('change', () => { const [l, a] = aides[r.value]; document.getElementById('lbl-qte').textContent = l; document.getElementById('aide-qte').textContent = a; }));
+    document.getElementById('f-mvt').addEventListener('submit', (e) => { if (id.value === '0') { e.preventDefault(); champ.focus(); info.innerHTML = '<span class="text-danger">Sélectionnez un produit.</span>'; } });
+})();
 </script>
-</body></html>
+JS);

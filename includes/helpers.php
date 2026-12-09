@@ -1,0 +1,274 @@
+<?php
+/**
+ * Fonctions utilitaires partagées (échappement, format, CSRF, JSON, paramètres, audit).
+ */
+declare(strict_types=1);
+
+/** Échappement HTML. */
+function e(mixed $v): string
+{
+    return htmlspecialchars((string) ($v ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+/** URL absolue (depuis la racine web) d'un chemin de l'application. */
+function url(string $chemin = ''): string
+{
+    return BASE_URL . '/' . ltrim($chemin, '/');
+}
+
+function rediriger(string $chemin): never
+{
+    header('Location: ' . url($chemin));
+    exit;
+}
+
+// ---------------------------------------------------------------------
+//  Paramètres (table clé / valeur)
+// ---------------------------------------------------------------------
+function parametres(bool $recharger = false): array
+{
+    static $cache = null;
+    if ($cache === null || $recharger) {
+        $cache = [];
+        foreach (getDB()->query('SELECT cle, valeur FROM parametres') as $r) {
+            $cache[$r['cle']] = $r['valeur'];
+        }
+    }
+    return $cache;
+}
+
+function param(string $cle, ?string $defaut = null): ?string
+{
+    $p = parametres();
+    return array_key_exists($cle, $p) && $p[$cle] !== null ? $p[$cle] : $defaut;
+}
+
+function param_definir(string $cle, ?string $valeur): void
+{
+    getDB()->prepare('INSERT INTO parametres (cle, valeur) VALUES (:c, :v)
+                      ON DUPLICATE KEY UPDATE valeur = VALUES(valeur)')
+           ->execute([':c' => $cle, ':v' => $valeur]);
+    parametres(true);
+}
+
+// ---------------------------------------------------------------------
+//  Formats
+// ---------------------------------------------------------------------
+function devise(): string
+{
+    return param('devise', 'FCFA') ?? 'FCFA';
+}
+
+/** Montant : 12 500 FCFA (le franc CFA n'a pas de centimes). */
+function money(float|int|string|null $n, bool $avecDevise = true): string
+{
+    $s = number_format((float) $n, 0, ',', ' ');
+    return $avecDevise ? $s . ' ' . devise() : $s;
+}
+
+/** Quantité : 3 · 1,250 kg · 0,500 L */
+function fmt_qte(float|int|string $q, string $unite = 'piece'): string
+{
+    $q = (float) $q;
+    if ($unite === 'piece') {
+        return rtrim(rtrim(number_format($q, 3, ',', ' '), '0'), ',');
+    }
+    return number_format($q, 3, ',', ' ') . ($unite === 'kg' ? ' kg' : ' L');
+}
+
+function fmt_date(?string $d, bool $heure = true): string
+{
+    if (!$d) return '—';
+    $t = strtotime($d);
+    return $heure ? date('d/m/Y H:i', $t) : date('d/m/Y', $t);
+}
+
+// ---------------------------------------------------------------------
+//  CSRF
+// ---------------------------------------------------------------------
+function csrf_token(): string
+{
+    if (empty($_SESSION['csrf'])) {
+        $_SESSION['csrf'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['csrf'];
+}
+
+function csrf_field(): string
+{
+    return '<input type="hidden" name="csrf" value="' . e(csrf_token()) . '">';
+}
+
+/** Vérifie le jeton (champ « csrf » ou en-tête X-CSRF-Token). */
+function csrf_verifier(): void
+{
+    $recu = $_POST['csrf'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+    if (!is_string($recu) || !hash_equals($_SESSION['csrf'] ?? '', $recu)) {
+        if (requete_json()) {
+            json_reponse(['ok' => false, 'message' => 'Session expirée, rechargez la page.'], 419);
+        }
+        http_response_code(419);
+        exit('Jeton de sécurité invalide. Rechargez la page et réessayez.');
+    }
+}
+
+// ---------------------------------------------------------------------
+//  JSON
+// ---------------------------------------------------------------------
+function requete_json(): bool
+{
+    return str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
+        || str_contains($_SERVER['CONTENT_TYPE'] ?? '', 'application/json');
+}
+
+function json_reponse(array $data, int $code = 200): never
+{
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function corps_json(): array
+{
+    $d = json_decode((string) file_get_contents('php://input'), true);
+    return is_array($d) ? $d : [];
+}
+
+// ---------------------------------------------------------------------
+//  Messages flash
+// ---------------------------------------------------------------------
+function flash(string $msg, string $type = 'success'): void
+{
+    $_SESSION['flash'][] = ['msg' => $msg, 'type' => $type];
+}
+
+function afficher_flash(): string
+{
+    $html = '';
+    $icones = ['success' => 'check-circle-fill', 'danger' => 'exclamation-octagon-fill',
+               'warning' => 'exclamation-triangle-fill', 'info' => 'info-circle-fill'];
+    foreach ($_SESSION['flash'] ?? [] as $f) {
+        $type = $f['type'];
+        $html .= '<div class="alert alert-' . e($type) . ' alert-dismissible fade show d-flex align-items-center gap-2" role="alert">'
+               . '<i class="bi bi-' . ($icones[$type] ?? 'info-circle-fill') . '" aria-hidden="true"></i>'
+               . '<div>' . e($f['msg']) . '</div>'
+               . '<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fermer"></button></div>';
+    }
+    unset($_SESSION['flash']);
+    return $html;
+}
+
+// ---------------------------------------------------------------------
+//  Divers
+// ---------------------------------------------------------------------
+function ip_client(): string
+{
+    return substr((string) ($_SERVER['REMOTE_ADDR'] ?? 'cli'), 0, 45);
+}
+
+/** Trace une action sensible dans le journal d'audit. */
+function audit(string $action, string $details = ''): void
+{
+    try {
+        getDB()->prepare('INSERT INTO journal (utilisateur_id, action, details, ip) VALUES (:u, :a, :d, :ip)')
+               ->execute([':u' => $_SESSION['uid'] ?? null, ':a' => $action,
+                          ':d' => mb_substr($details, 0, 500), ':ip' => ip_client()]);
+    } catch (Throwable $t) {
+        error_log('audit: ' . $t->getMessage());
+    }
+}
+
+/**
+ * Prochain numéro de facture, sans trou ni doublon.
+ * À appeler DANS une transaction (verrou FOR UPDATE sur la séquence).
+ */
+function prochain_numero(string $type): string
+{
+    $db  = getDB();
+    $nom = $type . '-' . date('Y');
+    $db->prepare('INSERT IGNORE INTO sequences (nom, valeur) VALUES (:n, 0)')->execute([':n' => $nom]);
+    $st = $db->prepare('SELECT valeur FROM sequences WHERE nom = :n FOR UPDATE');
+    $st->execute([':n' => $nom]);
+    $val = (int) $st->fetchColumn() + 1;
+    $db->prepare('UPDATE sequences SET valeur = :v WHERE nom = :n')->execute([':v' => $val, ':n' => $nom]);
+    return sprintf('%s-%06d', $nom, $val);
+}
+
+/** Groupes de taxe indexés par code. */
+function groupes_taxe(bool $tous = false): array
+{
+    $sql = 'SELECT code, libelle, taux, actif FROM groupes_taxe' . ($tous ? '' : ' WHERE actif = 1') . ' ORDER BY code';
+    $res = [];
+    foreach (getDB()->query($sql) as $g) {
+        $res[$g['code']] = $g;
+    }
+    return $res;
+}
+
+/** URL du logo de la boutique, ou chaîne vide. */
+function logo_url(): string
+{
+    $chemin = param('logo', '');
+    return ($chemin && is_file(APP_ROOT . '/' . $chemin)) ? url($chemin) : '';
+}
+
+// ---------------------------------------------------------------------
+//  Thème : couleur de marque paramétrable
+// ---------------------------------------------------------------------
+function hex_rgb(string $hex): array
+{
+    $hex = ltrim($hex, '#');
+    return [hexdec(substr($hex, 0, 2)), hexdec(substr($hex, 2, 2)), hexdec(substr($hex, 4, 2))];
+}
+
+function rgb_hex(array $c): string
+{
+    return sprintf('#%02x%02x%02x', ...array_map(fn($v) => max(0, min(255, (int) round($v))), $c));
+}
+
+/** Luminance relative WCAG. */
+function luminance(array $c): float
+{
+    $l = array_map(function ($v) { $v /= 255; return $v <= 0.03928 ? $v / 12.92 : (($v + 0.055) / 1.055) ** 2.4; }, $c);
+    return 0.2126 * $l[0] + 0.7152 * $l[1] + 0.0722 * $l[2];
+}
+
+function melanger(array $c, array $avec, float $t): array
+{
+    return [$c[0] + ($avec[0] - $c[0]) * $t, $c[1] + ($avec[1] - $c[1]) * $t, $c[2] + ($avec[2] - $c[2]) * $t];
+}
+
+/**
+ * Variables CSS de la couleur de marque. La couleur est assombrie si besoin
+ * pour garantir un contraste ≥ 4,5:1 avec le texte blanc (WCAG AA).
+ */
+function theme_css(): string
+{
+    $hex = (string) param('couleur_principale', '#047857');
+    if (!preg_match('/^#[0-9a-fA-F]{6}$/', $hex)) $hex = '#047857';
+    $c = hex_rgb($hex);
+    for ($i = 0; $i < 20 && (1.05 / (luminance($c) + 0.05)) < 4.5; $i++) {
+        $c = melanger($c, [0, 0, 0], 0.08);
+    }
+    $brand = rgb_hex($c);
+    $hover = rgb_hex(melanger($c, [0, 0, 0], 0.18));
+    $ink   = rgb_hex(melanger($c, [0, 0, 0], 0.45));
+    $soft  = rgb_hex(melanger($c, [255, 255, 255], 0.92));
+    $rgb   = implode(', ', array_map('intval', $c));
+    return "<style>:root{--c-brand:$brand;--c-brand-hover:$hover;--c-brand-ink:$ink;--c-brand-soft:$soft;"
+         . "--bs-primary-rgb:$rgb;--bs-link-color-rgb:$rgb;--c-brand-rgb:$rgb}</style>";
+}
+
+/** Opérateurs Mobile Money proposés à la caisse. */
+function operateurs_mobile_money(): array
+{
+    $l = array_filter(array_map('trim', explode(',', (string) param('operateurs_mm', 'Airtel Money,Moov Money,Zamani Cash'))));
+    return array_values($l) ?: ['Mobile Money'];
+}
+
+function libelle_paiement(string $mode): string
+{
+    return ['especes' => 'Espèces', 'mobile_money' => 'Mobile Money', 'carte' => 'Carte bancaire'][$mode] ?? $mode;
+}

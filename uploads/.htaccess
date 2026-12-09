@@ -1,0 +1,5 @@
+# Aucun script ne doit être exécuté depuis les fichiers envoyés
+<FilesMatch "\.(php|phtml|phar|php\d|cgi|pl|py|sh)$">
+    Require all denied
+</FilesMatch>
+Options -Indexes

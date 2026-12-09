@@ -1,779 +1,382 @@
 <?php
-// admin/produits.php
-require_once '../config/database.php';
-require_once '../includes/session.php';
-exigerAdmin();
+/**
+ * Catalogue produits : liste, création / modification, import et export CSV.
+ */
+require_once __DIR__ . '/../includes/bootstrap.php';
+require_once __DIR__ . '/../includes/layout.php';
+require_once __DIR__ . '/../includes/ventes.php';
+require_once __DIR__ . '/../includes/barcode.php';
+$u  = exiger_role('admin');
+$db = getDB();
+$groupes = groupes_taxe(true);
+$categories = $db->query('SELECT id, nom FROM categories ORDER BY nom')->fetchAll();
 
-$db     = getDB();
-$config = $db->query("SELECT * FROM config_boutique LIMIT 1")->fetch();
-$config_side = $config;
-$config_head = $config;
-$page_title  = 'Produits';
+/** Code interne EAN-13 « 02 » (circulation restreinte, ne rentre pas en conflit avec les codes du commerce). */
+function code_interne(PDO $db): string
+{
+    do {
+        $base = '02' . str_pad((string) random_int(0, 9999999999), 10, '0', STR_PAD_LEFT);
+        $code = $base . ean_cle($base);
+        $st = $db->prepare('SELECT 1 FROM produits WHERE code_barre = ?');
+        $st->execute([$code]);
+    } while ($st->fetchColumn());
+    return $code;
+}
 
-// ── Traitement des formulaires ────────────────────────────────
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    verifierCsrf();
+function nombre(mixed $v): float
+{
+    return (float) str_replace([' ', ','], ['', '.'], (string) $v);
+}
 
-    $action       = $_POST['action']                ?? '';
-    $nom          = trim($_POST['nom']          ?? '');
-    $description  = trim($_POST['description']  ?? '');
-    $code_barre   = trim($_POST['code_barre']   ?? '');
-    $prix_achat   = (float)($_POST['prix_achat']  ?? 0);
-    $prix_vente   = (float)($_POST['prix_vente']  ?? 0);
-    $stock_alerte = (int)($_POST['stock_alerte']  ?? 5);
-    $en_promotion = isset($_POST['en_promotion']) ? 1 : 0;
-    $prix_promo   = (float)($_POST['prix_promo'] ?? 0);
-
-    // Si pas en promo → on remet le prix promo à NULL
-    if (!$en_promotion) $prix_promo = null;
-    // Si en promo mais prix invalide → on annule la promo
-    if ($en_promotion && ($prix_promo <= 0 || $prix_promo >= $prix_vente)) {
-        flash("Promotion ignorée : le prix promo doit être > 0 et inférieur au prix de vente.", 'warning');
-        $en_promotion = 0;
-        $prix_promo   = null;
+// ---------------------------------------------------------------------
+//  Export CSV
+// ---------------------------------------------------------------------
+if (($_GET['export'] ?? '') === 'csv') {
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="produits_' . date('Ymd') . '.csv"');
+    $out = fopen('php://output', 'w');
+    fwrite($out, "\xEF\xBB\xBF");
+    fputcsv($out, ['code_barre', 'code_plu', 'nom', 'categorie', 'groupe_taxe', 'prix_achat', 'prix_vente', 'unite', 'vendu_au_poids', 'stock', 'stock_alerte', 'touche_rapide', 'actif'], ';');
+    foreach ($db->query('SELECT p.*, c.nom categorie FROM produits p LEFT JOIN categories c ON c.id = p.categorie_id ORDER BY p.nom') as $p) {
+        fputcsv($out, [$p['code_barre'], $p['code_plu'], $p['nom'], $p['categorie'], $p['groupe_taxe'], $p['prix_achat'], $p['prix_vente'],
+                       $p['unite'], $p['vendu_au_poids'], $p['stock'], $p['stock_alerte'], $p['touche_rapide'], $p['actif']], ';');
     }
-
-    // ── AJOUTER ──────────────────────────────────────────────
-    if ($action === 'ajouter' && $nom && $prix_vente > 0) {
-        $stmt = $db->prepare(
-            "INSERT INTO produits
-                (nom, description, code_barre, prix_achat, prix_vente,
-                 en_promotion, prix_promo, stock_alerte)
-             VALUES
-                (:nom, :description, :code_barre, :prix_achat, :prix_vente,
-                 :en_promo, :prix_promo, :stock_alerte)"
-        );
-        $stmt->execute([
-            ':nom'          => $nom,
-            ':description'  => $description,
-            ':code_barre'   => $code_barre,
-            ':prix_achat'   => $prix_achat,
-            ':prix_vente'   => $prix_vente,
-            ':en_promo'     => $en_promotion,
-            ':prix_promo'   => $prix_promo,
-            ':stock_alerte' => $stock_alerte,
-        ]);
-        flash('Produit ajouté avec succès !', 'success');
-
-    // ── MODIFIER ─────────────────────────────────────────────
-    } elseif ($action === 'modifier' && $nom && $prix_vente > 0) {
-        $id = (int)($_POST['id'] ?? 0);
-        $stmt = $db->prepare(
-            "UPDATE produits SET
-                nom          = :nom,
-                description  = :description,
-                code_barre   = :code_barre,
-                prix_achat   = :prix_achat,
-                prix_vente   = :prix_vente,
-                en_promotion = :en_promo,
-                prix_promo   = :prix_promo,
-                stock_alerte = :stock_alerte
-             WHERE id = :id"
-        );
-        $stmt->execute([
-            ':nom'          => $nom,
-            ':description'  => $description,
-            ':code_barre'   => $code_barre,
-            ':prix_achat'   => $prix_achat,
-            ':prix_vente'   => $prix_vente,
-            ':en_promo'     => $en_promotion,
-            ':prix_promo'   => $prix_promo,
-            ':stock_alerte' => $stock_alerte,
-            ':id'           => $id,
-        ]);
-        flash('Produit modifié avec succès !', 'success');
-
-    // ── TOGGLE ACTIF ─────────────────────────────────────────
-    } elseif ($action === 'toggle') {
-        $id = (int)($_POST['id'] ?? 0);
-        $db->prepare("UPDATE produits SET actif = NOT actif WHERE id = :id")
-           ->execute([':id' => $id]);
-        flash('Statut du produit modifié.', 'warning');
-
-    // ── TOGGLE PROMOTION RAPIDE ──────────────────────────────
-    } elseif ($action === 'toggle_promo') {
-        $id = (int)($_POST['id'] ?? 0);
-        // Désactive simplement la promotion
-        $db->prepare("UPDATE produits SET en_promotion = 0 WHERE id = :id")
-           ->execute([':id' => $id]);
-        flash('Promotion désactivée.', 'info');
-
-    // ── SUPPRIMER ─────────────────────────────────────────────
-    } elseif ($action === 'supprimer') {
-        $id = (int)($_POST['id'] ?? 0);
-        $db->prepare("DELETE FROM produits WHERE id = :id")
-           ->execute([':id' => $id]);
-        flash('Produit supprimé.', 'danger');
-    }
-
-    header('Location: produits.php');
     exit;
 }
 
-// ── Chargement de TOUS les produits ──
-$produits = $db->query("SELECT * FROM produits ORDER BY nom ASC")->fetchAll();
+// ---------------------------------------------------------------------
+//  Actions
+// ---------------------------------------------------------------------
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_verifier();
+    $action = $_POST['action'] ?? '';
+    try {
+        if ($action === 'enregistrer') {
+            $id   = (int) ($_POST['id'] ?? 0);
+            $nom  = mb_substr(trim((string) $_POST['nom']), 0, 150);
+            $code = preg_replace('/\s+/', '', (string) ($_POST['code_barre'] ?? '')) ?: null;
+            $poids = isset($_POST['vendu_au_poids']) ? 1 : 0;
+            $unite = in_array($_POST['unite'] ?? '', ['piece', 'kg', 'litre'], true) ? $_POST['unite'] : 'piece';
+            if ($poids && $unite === 'piece') $unite = 'kg';
+            $plu  = $poids ? (preg_replace('/\D/', '', (string) ($_POST['code_plu'] ?? '')) ?: null) : null;
+            $pv   = nombre($_POST['prix_vente'] ?? 0);
+            $pa   = nombre($_POST['prix_achat'] ?? 0);
+            $grp  = (string) ($_POST['groupe_taxe'] ?? '');
+            $cat  = (int) ($_POST['categorie_id'] ?? 0) ?: null;
 
-require_once '../includes/admin_head.php';
-require_once '../includes/sidebar.php';
-?>
+            if ($nom === '')                         throw new InvalidArgumentException('Le nom est obligatoire.');
+            if ($pv <= 0)                            throw new InvalidArgumentException('Le prix de vente doit être supérieur à 0.');
+            if (!isset($groupes[$grp]))              throw new InvalidArgumentException('Groupe de taxe invalide.');
+            if ($code && strlen($code) > 32)         throw new InvalidArgumentException('Code-barres trop long.');
+            if ($code && preg_match('/^\d{13}$/', $code) && !ean_valide($code)) throw new InvalidArgumentException('Code EAN-13 invalide (clé de contrôle).');
+            if ($poids && (!$plu || strlen($plu) > 5)) throw new InvalidArgumentException('Un article au poids doit avoir un code PLU (1 à 5 chiffres) pour la balance.');
+            if ($plu) $plu = str_pad($plu, 5, '0', STR_PAD_LEFT);
 
-<link rel="stylesheet" href="../assets/css/dataTables.bootstrap5.min.css">
-<link rel="stylesheet" href="../assets/css/buttons.bootstrap5.min.css">
-<link rel="stylesheet" href="../assets/css/responsive.bootstrap5.min.css">
+            $data = [':cb' => $code, ':plu' => $plu, ':nom' => $nom, ':cat' => $cat, ':g' => $grp, ':pa' => $pa, ':pv' => $pv, ':u' => $unite,
+                     ':poids' => $poids, ':alerte' => nombre($_POST['stock_alerte'] ?? 0), ':rapide' => isset($_POST['touche_rapide']) ? 1 : 0,
+                     ':actif' => isset($_POST['actif']) ? 1 : 0];
+            if ($id) {
+                $db->prepare('UPDATE produits SET code_barre=:cb, code_plu=:plu, nom=:nom, categorie_id=:cat, groupe_taxe=:g, prix_achat=:pa, prix_vente=:pv,
+                              unite=:u, vendu_au_poids=:poids, stock_alerte=:alerte, touche_rapide=:rapide, actif=:actif WHERE id=:id')
+                   ->execute($data + [':id' => $id]);
+                audit('produit_modif', "#$id $nom");
+                flash("Produit « $nom » mis à jour.");
+            } else {
+                $db->beginTransaction();
+                $db->prepare('INSERT INTO produits (code_barre, code_plu, nom, categorie_id, groupe_taxe, prix_achat, prix_vente, unite, vendu_au_poids, stock_alerte, touche_rapide, actif)
+                              VALUES (:cb, :plu, :nom, :cat, :g, :pa, :pv, :u, :poids, :alerte, :rapide, :actif)')->execute($data);
+                $id = (int) $db->lastInsertId();
+                $initial = nombre($_POST['stock_initial'] ?? 0);
+                if ($initial > 0) mouvement_stock($id, 'entree', $initial, 'CREATION', 'Stock initial', $u['id']);
+                $db->commit();
+                audit('produit_creation', "#$id $nom");
+                flash("Produit « $nom » créé.");
+            }
+            rediriger(isset($_POST['et_nouveau']) ? 'admin/produits.php?edit=0' : 'admin/produits.php');
+        }
 
-<style>
-.dataTables_wrapper .dataTables_filter input { border:1px solid #ced4da; border-radius:8px; padding:6px 12px; width:280px; }
-.dataTables_wrapper .dataTables_filter input:focus { outline:none; border-color:#1565c0; box-shadow:0 0 0 3px rgba(21,101,192,.15); }
-.dataTables_wrapper .dataTables_length select { border-radius:8px; border:1px solid #ced4da; padding:4px 8px; }
-.dataTables_wrapper .dataTables_info,
-.dataTables_wrapper .dataTables_paginate { margin-top:12px; }
-.dataTables_wrapper .page-link { color:#1a237e; }
-.dataTables_wrapper .page-item.active .page-link { background-color:#1a237e; border-color:#1a237e; }
-table.dataTable tbody tr:hover { background-color:#f0f4f8 !important; }
-.badge-stock { font-size:.8rem; padding:5px 10px; border-radius:20px; }
-.btn-action { width:32px; height:32px; padding:0; display:inline-flex; align-items:center; justify-content:center; border-radius:8px; }
-#produits-table_filter label { display:flex; align-items:center; gap:8px; font-weight:600; color:#1a237e; }
+        if ($action === 'supprimer') {
+            $id = (int) $_POST['id'];
+            $st = $db->prepare('SELECT COUNT(*) FROM lignes_vente WHERE produit_id = ?');
+            $st->execute([$id]);
+            if ($st->fetchColumn() > 0) {
+                $db->prepare('UPDATE produits SET actif = 0 WHERE id = ?')->execute([$id]);
+                flash('Ce produit figure sur des factures : il a été désactivé (et non supprimé).', 'warning');
+            } else {
+                $db->prepare('DELETE FROM produits WHERE id = ?')->execute([$id]);
+                flash('Produit supprimé.');
+            }
+            audit('produit_suppression', "#$id");
+            rediriger('admin/produits.php');
+        }
 
-/* Promotion */
-.promo-badge {
-    display:inline-block;
-    background:linear-gradient(135deg,#dc3545,#fd7e14);
-    color:#fff; font-size:.65rem; font-weight:700;
-    padding:2px 7px; border-radius:10px;
-    margin-left:5px; vertical-align:middle;
-    animation: pulse 2s infinite;
+        if ($action === 'import' && !empty($_FILES['csv']['tmp_name'])) {
+            $f = fopen($_FILES['csv']['tmp_name'], 'r');
+            $entete = fgetcsv($f, 0, ';');
+            if (!$entete) throw new InvalidArgumentException('Fichier CSV vide.');
+            $entete = array_map(fn($h) => strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $h))), $entete);
+            if (!in_array('nom', $entete, true) || !in_array('prix_vente', $entete, true)) {
+                throw new InvalidArgumentException('Colonnes obligatoires : nom ; prix_vente (séparateur point-virgule).');
+            }
+            $catIds = array_column($categories, 'id', 'nom');
+            $creees = $majs = 0; $erreurs = [];
+            $db->beginTransaction();
+            $ligne = 1;
+            while (($row = fgetcsv($f, 0, ';')) !== false) {
+                $ligne++;
+                if (count(array_filter($row, fn($v) => trim((string) $v) !== '')) === 0) continue;
+                $r = array_combine($entete, array_pad(array_slice($row, 0, count($entete)), count($entete), ''));
+                $nom = trim((string) $r['nom']);
+                $pv  = nombre($r['prix_vente']);
+                if ($nom === '' || $pv <= 0) { $erreurs[] = "ligne $ligne"; continue; }
+                $catNom = trim((string) ($r['categorie'] ?? ''));
+                if ($catNom !== '' && !isset($catIds[$catNom])) {
+                    $db->prepare('INSERT INTO categories (nom) VALUES (?)')->execute([$catNom]);
+                    $catIds[$catNom] = (int) $db->lastInsertId();
+                }
+                $grp   = strtoupper(trim((string) ($r['groupe_taxe'] ?? ''))) ?: 'B';
+                if (!isset($groupes[$grp])) $grp = array_key_first($groupes);
+                $code  = preg_replace('/\s+/', '', (string) ($r['code_barre'] ?? '')) ?: null;
+                $poids = (int) ($r['vendu_au_poids'] ?? 0) ? 1 : 0;
+                $unite = in_array($r['unite'] ?? '', ['piece', 'kg', 'litre'], true) ? $r['unite'] : ($poids ? 'kg' : 'piece');
+                $vals  = [$code, ($r['code_plu'] ?? '') !== '' ? str_pad(preg_replace('/\D/', '', $r['code_plu']), 5, '0', STR_PAD_LEFT) : null, mb_substr($nom, 0, 150),
+                          $catNom !== '' ? $catIds[$catNom] : null, $grp, nombre($r['prix_achat'] ?? 0), $pv, $unite, $poids,
+                          ($r['stock_alerte'] ?? '') !== '' ? nombre($r['stock_alerte']) : 5, (int) ($r['touche_rapide'] ?? 0) ? 1 : 0];
+                $existant = null;
+                if ($code) { $st = $db->prepare('SELECT id FROM produits WHERE code_barre = ?'); $st->execute([$code]); $existant = $st->fetchColumn(); }
+                if ($existant) {
+                    $db->prepare('UPDATE produits SET code_barre=?, code_plu=?, nom=?, categorie_id=?, groupe_taxe=?, prix_achat=?, prix_vente=?, unite=?, vendu_au_poids=?, stock_alerte=?, touche_rapide=? WHERE id=?')
+                       ->execute([...$vals, $existant]);
+                    $majs++;
+                } else {
+                    $db->prepare('INSERT INTO produits (code_barre, code_plu, nom, categorie_id, groupe_taxe, prix_achat, prix_vente, unite, vendu_au_poids, stock_alerte, touche_rapide) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+                       ->execute($vals);
+                    $nid = (int) $db->lastInsertId();
+                    if (nombre($r['stock'] ?? 0) > 0) mouvement_stock($nid, 'entree', nombre($r['stock']), 'IMPORT', 'Import CSV', $u['id']);
+                    $creees++;
+                }
+            }
+            $db->commit();
+            audit('produits_import', "$creees créés, $majs mis à jour");
+            flash("Import terminé : $creees produit(s) créé(s), $majs mis à jour." . ($erreurs ? ' Ignorées : ' . implode(', ', array_slice($erreurs, 0, 10)) : ''), $erreurs ? 'warning' : 'success');
+            rediriger('admin/produits.php');
+        }
+    } catch (InvalidArgumentException $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        flash($e->getMessage(), 'danger');
+    } catch (PDOException $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        flash(str_contains($e->getMessage(), 'Duplicate') ? 'Ce code-barres ou ce code PLU est déjà utilisé par un autre produit.' : 'Erreur base de données : ' . $e->getMessage(), 'danger');
+    }
+    $retour = (int) ($_POST['id'] ?? 0);
+    rediriger('admin/produits.php' . ($action === 'enregistrer' ? '?edit=' . $retour : ''));
 }
-@keyframes pulse {
-    0%,100% { box-shadow:0 0 0 0 rgba(220,53,69,.5); }
-    50%     { box-shadow:0 0 0 6px rgba(220,53,69,0);  }
-}
-.prix-barre { text-decoration:line-through; color:#999; font-size:.8rem; }
-.prix-promo { color:#dc3545; font-weight:700; }
 
-/* Bloc promotion dans la modal */
-#promo-block {
-    border:2px dashed #fd7e14; border-radius:10px;
-    padding:1rem; background:#fff8f0;
-    transition: all .3s;
-}
-#promo-block.disabled { opacity:.55; }
-
-/* Modal historique : timeline */
-.timeline-item {
-    border-left:3px solid #dee2e6; padding:8px 12px 8px 16px;
-    position:relative; margin-bottom:6px;
-}
-.timeline-item::before {
-    content:''; position:absolute; left:-7px; top:14px;
-    width:11px; height:11px; border-radius:50%;
-    background:#fff; border:3px solid #1565c0;
-}
-.timeline-item.entree::before { border-color:#198754; }
-.timeline-item.vente::before  { border-color:#dc3545; }
-</style>
-
-<div class="main-content">
-
-    <div class="topbar">
-        <h5 class="mb-0 fw-bold text-primary">
-            <i class="bi bi-box-seam me-2"></i>Gestion des Produits
-        </h5>
-        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#modalProd" onclick="resetForm()">
-            <i class="bi bi-plus-lg me-1"></i>Nouveau produit
-        </button>
-    </div>
-
-    <?= afficherFlash() ?>
-
-    <!-- Cartes résumé -->
-    <div class="row g-3 mb-4">
-        <?php
-        $total_produits = count($produits);
-        $actifs         = count(array_filter($produits, fn($p) => $p['actif']));
-        $en_rupture     = count(array_filter($produits, fn($p) => $p['stock_actuel'] <= 0));
-        $en_alerte      = count(array_filter($produits, fn($p) => $p['stock_actuel'] > 0 && $p['stock_actuel'] <= $p['stock_alerte']));
-        $en_promo       = count(array_filter($produits, fn($p) => !empty($p['en_promotion'])));
-        ?>
-        <div class="col-md-3">
-            <div class="card p-3 text-white text-center" style="background:linear-gradient(135deg,#1a237e,#3949ab);border-radius:12px">
-                <div style="font-size:11px;opacity:.8;text-transform:uppercase;letter-spacing:1px">Total produits</div>
-                <div style="font-size:2rem;font-weight:800"><?= $total_produits ?></div>
-            </div>
-        </div>
-        <div class="col-md-3">
-            <div class="card p-3 text-white text-center" style="background:linear-gradient(135deg,#1b5e20,#2e7d32);border-radius:12px">
-                <div style="font-size:11px;opacity:.8;text-transform:uppercase;letter-spacing:1px">Produits actifs</div>
-                <div style="font-size:2rem;font-weight:800"><?= $actifs ?></div>
-            </div>
-        </div>
-        <div class="col-md-3">
-            <div class="card p-3 text-white text-center" style="background:linear-gradient(135deg,#dc3545,#fd7e14);border-radius:12px">
-                <div style="font-size:11px;opacity:.8;text-transform:uppercase;letter-spacing:1px">En promotion</div>
-                <div style="font-size:2rem;font-weight:800"><?= $en_promo ?></div>
-            </div>
-        </div>
-        <div class="col-md-3">
-            <div class="card p-3 text-white text-center" style="background:linear-gradient(135deg,#b71c1c,#e53935);border-radius:12px">
-                <div style="font-size:11px;opacity:.8;text-transform:uppercase;letter-spacing:1px">En rupture</div>
-                <div style="font-size:2rem;font-weight:800"><?= $en_rupture ?></div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Tableau DataTables -->
-    <div class="card">
-        <div class="card-body p-3">
-            <div class="table-responsive">
-                <table id="produits-table" class="table table-hover table-striped align-middle w-100">
-                    <thead class="table-dark">
-                        <tr>
-                            <th>#</th>
-                            <th>Nom du produit</th>
-                            <th>Code Barre</th>
-                            <th class="text-end">Prix Achat</th>
-                            <th class="text-end">Prix Vente</th>
-                            <th class="text-center">Stock</th>
-                            <th class="text-center">Alerte</th>
-                            <th class="text-center">Statut</th>
-                            <th class="text-center">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    <?php foreach ($produits as $p): ?>
-                    <tr class="<?= $p['actif'] ? '' : 'table-secondary' ?>">
-                        <td class="text-muted fw-light"><?= $p['id'] ?></td>
-                        <td>
-                            <div class="fw-semibold">
-                                <?= htmlspecialchars($p['nom']) ?>
-                                <?php if (!empty($p['en_promotion'])): ?>
-                                    <span class="promo-badge"><i class="bi bi-tag-fill"></i> PROMO</span>
-                                <?php endif; ?>
-                            </div>
-                            <?php if (!empty($p['description'])): ?>
-                            <small class="text-muted">
-                                <?= htmlspecialchars(substr($p['description'], 0, 45)) ?><?= strlen($p['description']) > 45 ? '…' : '' ?>
-                            </small>
-                            <?php endif; ?>
-                        </td>
-                        <td>
-                            <?php if ($p['code_barre']): ?>
-                                <code class="bg-light px-2 py-1 rounded"><?= htmlspecialchars($p['code_barre']) ?></code>
-                            <?php else: ?>
-                                <span class="text-muted">—</span>
-                            <?php endif; ?>
-                        </td>
-                        <td class="text-end">
-                            <span class="text-muted"><?= number_format($p['prix_achat'], 0, ',', ' ') ?> <small><?= $config['devise'] ?></small></span>
-                        </td>
-                        <td class="text-end">
-                            <?php if (!empty($p['en_promotion']) && !empty($p['prix_promo'])): ?>
-                                <div class="prix-barre"><?= number_format($p['prix_vente'], 0, ',', ' ') ?> <?= $config['devise'] ?></div>
-                                <div class="prix-promo fs-6">
-                                    <?= number_format($p['prix_promo'], 0, ',', ' ') ?> <small><?= $config['devise'] ?></small>
-                                </div>
-                            <?php else: ?>
-                                <span class="fw-bold text-primary fs-6">
-                                    <?= number_format($p['prix_vente'], 0, ',', ' ') ?> <small><?= $config['devise'] ?></small>
-                                </span>
-                            <?php endif; ?>
-                        </td>
-                        <td class="text-center">
-                            <?php if ($p['stock_actuel'] <= 0): ?>
-                                <span class="badge bg-danger badge-stock"><i class="bi bi-x-circle me-1"></i>Rupture</span>
-                            <?php elseif ($p['stock_actuel'] <= $p['stock_alerte']): ?>
-                                <span class="badge bg-warning text-dark badge-stock"><i class="bi bi-exclamation-triangle me-1"></i><?= $p['stock_actuel'] ?></span>
-                            <?php else: ?>
-                                <span class="badge bg-success badge-stock"><i class="bi bi-check-circle me-1"></i><?= $p['stock_actuel'] ?></span>
-                            <?php endif; ?>
-                        </td>
-                        <td class="text-center">
-                            <span class="badge bg-secondary"><?= $p['stock_alerte'] ?></span>
-                        </td>
-                        <td class="text-center">
-                            <?php if ($p['actif']): ?>
-                                <span class="badge bg-success"><i class="bi bi-check-lg me-1"></i>Actif</span>
-                            <?php else: ?>
-                                <span class="badge bg-secondary"><i class="bi bi-slash-circle me-1"></i>Inactif</span>
-                            <?php endif; ?>
-                        </td>
-                        <td class="text-center">
-                            <div class="d-flex justify-content-center gap-1 flex-wrap">
-
-                                <!-- Historique -->
-                                <button class="btn btn-sm btn-outline-info btn-action"
-                                        title="Voir l'historique des opérations"
-                                        onclick="ouvrirHistorique(<?= (int)$p['id'] ?>, '<?= htmlspecialchars(addslashes($p['nom']), ENT_QUOTES) ?>')">
-                                    <i class="bi bi-clock-history"></i>
-                                </button>
-
-                                <!-- Modifier -->
-                                <button class="btn btn-sm btn-outline-primary btn-action"
-                                        title="Modifier ce produit"
-                                        onclick='chargerEdit(<?= htmlspecialchars(json_encode($p), ENT_QUOTES) ?>)'>
-                                    <i class="bi bi-pencil"></i>
-                                </button>
-
-                                <!-- Activer/Désactiver -->
-                                <form method="POST" class="d-inline m-0">
-                                    <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>">
-                                    <input type="hidden" name="action" value="toggle">
-                                    <input type="hidden" name="id" value="<?= $p['id'] ?>">
-                                    <button type="submit"
-                                            class="btn btn-sm btn-action btn-outline-<?= $p['actif'] ? 'warning' : 'success' ?>"
-                                            title="<?= $p['actif'] ? 'Désactiver' : 'Activer' ?>">
-                                        <i class="bi bi-<?= $p['actif'] ? 'eye-slash' : 'eye' ?>"></i>
-                                    </button>
-                                </form>
-
-                                <!-- Supprimer -->
-                                <form method="POST" class="d-inline m-0"
-                                      onsubmit="return confirm('Supprimer « <?= htmlspecialchars(addslashes($p['nom'])) ?> » définitivement ?')">
-                                    <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>">
-                                    <input type="hidden" name="action" value="supprimer">
-                                    <input type="hidden" name="id" value="<?= $p['id'] ?>">
-                                    <button type="submit" class="btn btn-sm btn-outline-danger btn-action" title="Supprimer">
-                                        <i class="bi bi-trash"></i>
-                                    </button>
-                                </form>
-
-                            </div>
-                        </td>
-                    </tr>
-                    <?php endforeach; ?>
-                    </tbody>
-                    <tfoot>
-                        <tr class="table-light">
-                            <td colspan="5" class="text-end text-muted small fw-semibold py-2">Total stock cumulé :</td>
-                            <td class="text-center fw-bold text-primary">
-                                <?= array_sum(array_column($produits, 'stock_actuel')) ?>
-                            </td>
-                            <td colspan="3"></td>
-                        </tr>
-                    </tfoot>
-                </table>
-            </div>
-        </div>
-    </div>
-
-</div>
-
-<!-- ══ MODAL Ajout/Modif produit ══ -->
-<div class="modal fade" id="modalProd" tabindex="-1">
-<div class="modal-dialog modal-lg modal-dialog-centered">
-<div class="modal-content border-0 shadow-lg">
-    <div class="modal-header border-0" style="background:linear-gradient(135deg,#1a237e,#1565c0)">
-        <h5 class="modal-title text-white fw-bold" id="modalTitre">
-            <i class="bi bi-box-seam me-2"></i>Nouveau Produit
-        </h5>
-        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-    </div>
-
-    <form method="POST" id="formProd">
-        <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>">
-        <input type="hidden" name="action"     id="f_action" value="ajouter">
-        <input type="hidden" name="id"         id="f_id"     value="">
-
-        <div class="modal-body p-4">
+// ---------------------------------------------------------------------
+//  Formulaire
+// ---------------------------------------------------------------------
+if (isset($_GET['edit'])) {
+    $id = (int) $_GET['edit'];
+    $p = ['id' => 0, 'code_barre' => '', 'code_plu' => '', 'nom' => '', 'categorie_id' => null, 'groupe_taxe' => 'B', 'prix_achat' => '',
+          'prix_vente' => '', 'unite' => 'piece', 'vendu_au_poids' => 0, 'stock' => 0, 'stock_alerte' => 5, 'touche_rapide' => 0, 'actif' => 1];
+    if ($id) {
+        $st = $db->prepare('SELECT * FROM produits WHERE id = ?');
+        $st->execute([$id]);
+        $p = $st->fetch() ?: rediriger('admin/produits.php');
+    }
+    layout_debut($id ? 'Modifier un produit' : 'Nouveau produit', 'produits', '<a class="btn btn-outline-secondary" href="' . e(url('admin/produits.php')) . '"><i class="bi bi-arrow-left me-1" aria-hidden="true"></i>Retour à la liste</a>');
+    ?>
+    <form method="post" class="carte" id="f-produit" style="max-width:980px">
+        <?= csrf_field() ?><input type="hidden" name="action" value="enregistrer"><input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
+        <div class="carte-corps">
             <div class="row g-3">
-                <div class="col-md-8">
-                    <label class="form-label fw-semibold">Nom du produit <span class="text-danger">*</span></label>
-                    <input type="text" name="nom" id="f_nom" class="form-control form-control-lg" required>
-                </div>
-                <div class="col-md-4">
-                    <label class="form-label fw-semibold">Code Barre</label>
-                    <input type="text" name="code_barre" id="f_code_barre" class="form-control form-control-lg" placeholder="Optionnel">
-                </div>
-                <div class="col-12">
-                    <label class="form-label fw-semibold">Description</label>
-                    <textarea name="description" id="f_description" class="form-control" rows="2"></textarea>
-                </div>
-                <div class="col-md-4">
-                    <label class="form-label fw-semibold">Prix d'achat (<?= $config['devise'] ?>) <span class="text-danger">*</span></label>
-                    <input type="number" name="prix_achat" id="f_prix_achat" class="form-control form-control-lg" min="0" step="1" value="0" required>
-                </div>
-                <div class="col-md-4">
-                    <label class="form-label fw-semibold">Prix de vente (<?= $config['devise'] ?>) <span class="text-danger">*</span></label>
-                    <input type="number" name="prix_vente" id="f_prix_vente" class="form-control form-control-lg" min="1" step="1" value="0" required>
-                </div>
-                <div class="col-md-4">
-                    <label class="form-label fw-semibold">Seuil d'alerte</label>
-                    <input type="number" name="stock_alerte" id="f_stock_alerte" class="form-control form-control-lg" min="0" value="5">
-                    <div class="form-text">Alerte si stock ≤ cette valeur</div>
-                </div>
-
-                <!-- ═══ Bloc Promotion ═══ -->
-                <div class="col-12">
-                    <div id="promo-block" class="disabled">
-                        <div class="form-check form-switch mb-2">
-                            <input class="form-check-input" type="checkbox" name="en_promotion" id="f_en_promotion" value="1">
-                            <label class="form-check-label fw-bold text-danger" for="f_en_promotion">
-                                <i class="bi bi-tag-fill me-1"></i>Mettre ce produit en promotion
-                            </label>
-                        </div>
-                        <div class="row g-2 align-items-end" id="promo-fields">
-                            <div class="col-md-5">
-                                <label class="form-label fw-semibold small">Prix promotionnel (<?= $config['devise'] ?>)</label>
-                                <input type="number" name="prix_promo" id="f_prix_promo" class="form-control" min="1" step="1" value="0">
-                            </div>
-                            <div class="col-md-7">
-                                <div class="alert alert-warning py-2 mb-0 small" id="promo-resume" style="display:none">
-                                    <i class="bi bi-info-circle me-1"></i>
-                                    <span id="promo-resume-text">—</span>
-                                </div>
-                            </div>
-                        </div>
+                <div class="col-md-7">
+                    <label class="form-label" for="code_barre">Code-barres</label>
+                    <div class="input-group input-group-lg">
+                        <span class="input-group-text"><i class="bi bi-upc-scan" aria-hidden="true"></i></span>
+                        <input class="form-control mono" id="code_barre" name="code_barre" maxlength="32" value="<?= e($p['code_barre']) ?>" placeholder="Scannez l'article ici" <?= $id ? '' : 'autofocus' ?> autocomplete="off">
+                        <button class="btn btn-outline-secondary" type="button" id="gen-code" title="Pour un article sans code-barres">Générer</button>
                     </div>
+                    <div class="form-text">Placez le curseur ici et scannez le produit avec la douchette. « Générer » crée un code interne à imprimer (menu Étiquettes).</div>
                 </div>
+                <div class="col-md-5">
+                    <span class="form-label d-block">Aperçu</span>
+                    <div id="apercu-code" class="border rounded bg-white d-flex align-items-center justify-content-center" style="min-height:92px"><?= $p['code_barre'] ? ean_svg($p['code_barre'], 44, 1.6) : '' ?></div>
+                </div>
+                <div class="col-md-8"><label class="form-label" for="nom">Désignation *</label>
+                    <input class="form-control form-control-lg" id="nom" name="nom" required maxlength="150" value="<?= e($p['nom']) ?>"></div>
+                <div class="col-md-4"><label class="form-label" for="categorie_id">Catégorie</label>
+                    <select class="form-select form-select-lg" id="categorie_id" name="categorie_id"><option value="">—</option>
+                        <?php foreach ($categories as $c): ?><option value="<?= (int) $c['id'] ?>" <?= (int) $p['categorie_id'] === (int) $c['id'] ? 'selected' : '' ?>><?= e($c['nom']) ?></option><?php endforeach; ?>
+                    </select></div>
 
-                <!-- Aperçu marge -->
-                <div class="col-12" id="marge-zone" style="display:none">
-                    <div class="p-3 rounded-3" id="marge-box" style="background:#f0f4f8;border-left:4px solid #1565c0">
-                        <div class="row text-center g-2">
-                            <div class="col-4">
-                                <div class="text-muted small">Prix achat</div>
-                                <div class="fw-bold" id="marge-pa">—</div>
-                            </div>
-                            <div class="col-4">
-                                <div class="text-muted small">Marge brute</div>
-                                <div class="fw-bold fs-5" id="marge-val">—</div>
-                            </div>
-                            <div class="col-4">
-                                <div class="text-muted small">Taux de marge</div>
-                                <div class="fw-bold" id="marge-pct">—</div>
-                            </div>
-                        </div>
-                    </div>
+                <div class="col-md-3"><label class="form-label" for="prix_achat">Prix d'achat</label>
+                    <div class="input-group"><input class="form-control text-end" id="prix_achat" name="prix_achat" inputmode="decimal" value="<?= e($p['prix_achat'] === '' ? '' : (float) $p['prix_achat']) ?>"><span class="input-group-text"><?= e(devise()) ?></span></div></div>
+                <div class="col-md-3"><label class="form-label" for="prix_vente">Prix de vente TTC *</label>
+                    <div class="input-group"><input class="form-control text-end fw-bold" id="prix_vente" name="prix_vente" inputmode="decimal" required value="<?= e($p['prix_vente'] === '' ? '' : (float) $p['prix_vente']) ?>"><span class="input-group-text"><?= e(devise()) ?></span></div></div>
+                <div class="col-md-3"><label class="form-label" for="groupe_taxe">Groupe de taxe *</label>
+                    <select class="form-select" id="groupe_taxe" name="groupe_taxe">
+                        <?php foreach ($groupes as $g): ?><option value="<?= e($g['code']) ?>" data-taux="<?= (float) $g['taux'] ?>" <?= $p['groupe_taxe'] === $g['code'] ? 'selected' : '' ?>><?= e($g['code'] . ' — ' . $g['libelle'] . ' (' . (float) $g['taux'] . ' %)') ?></option><?php endforeach; ?>
+                    </select></div>
+                <div class="col-md-3"><span class="form-label d-block">Marge</span><div class="form-control-plaintext fw-bold" id="marge" aria-live="polite">—</div></div>
+
+                <div class="col-md-3"><label class="form-label" for="unite">Unité de vente</label>
+                    <select class="form-select" id="unite" name="unite">
+                        <?php foreach (['piece' => 'Pièce', 'kg' => 'Kilogramme', 'litre' => 'Litre'] as $k => $l): ?><option value="<?= $k ?>" <?= $p['unite'] === $k ? 'selected' : '' ?>><?= $l ?></option><?php endforeach; ?>
+                    </select></div>
+                <div class="col-md-3 d-flex align-items-end"><div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" role="switch" id="vendu_au_poids" name="vendu_au_poids" <?= $p['vendu_au_poids'] ? 'checked' : '' ?>>
+                    <label class="form-check-label" for="vendu_au_poids">Vendu au poids (balance)</label></div></div>
+                <div class="col-md-3" id="zone-plu"><label class="form-label" for="code_plu">Code PLU balance</label>
+                    <input class="form-control mono" id="code_plu" name="code_plu" maxlength="5" inputmode="numeric" value="<?= e($p['code_plu']) ?>" placeholder="00101"></div>
+                <div class="col-md-3"><label class="form-label" for="stock_alerte">Seuil d'alerte stock</label>
+                    <input class="form-control text-end" id="stock_alerte" name="stock_alerte" inputmode="decimal" value="<?= e((float) $p['stock_alerte']) ?>"></div>
+
+                <?php if (!$id): ?>
+                    <div class="col-md-3"><label class="form-label" for="stock_initial">Stock initial</label>
+                        <input class="form-control text-end" id="stock_initial" name="stock_initial" inputmode="decimal" value="0"></div>
+                <?php else: ?>
+                    <div class="col-md-3"><span class="form-label d-block">Stock actuel</span>
+                        <div class="form-control-plaintext fw-bold"><?= e(fmt_qte($p['stock'], $p['unite'])) ?> <a class="small fw-normal ms-1" href="<?= e(url('admin/stock.php?produit=' . $id)) ?>">mouvements</a></div></div>
+                <?php endif; ?>
+                <div class="col-md-9 d-flex flex-wrap gap-4 align-items-end">
+                    <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="touche_rapide" name="touche_rapide" <?= $p['touche_rapide'] ? 'checked' : '' ?>>
+                        <label class="form-check-label" for="touche_rapide">Touche rapide à la caisse</label></div>
+                    <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="actif" name="actif" <?= $p['actif'] ? 'checked' : '' ?>>
+                        <label class="form-check-label" for="actif">Produit actif (vendable)</label></div>
                 </div>
             </div>
         </div>
-
-        <div class="modal-footer border-0 pt-0">
-            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
-                <i class="bi bi-x-lg me-1"></i>Annuler
-            </button>
-            <button type="submit" class="btn btn-primary px-5">
-                <i class="bi bi-check-lg me-1"></i>Enregistrer
-            </button>
+        <div class="carte-tete border-top border-bottom-0 justify-content-end">
+            <?php if (!$id): ?><button class="btn btn-outline-primary" name="et_nouveau" value="1"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Enregistrer et créer un autre</button><?php endif; ?>
+            <button class="btn btn-primary px-4"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button>
         </div>
     </form>
-</div>
-</div>
-</div>
-
-<!-- ══ MODAL Historique du produit ══ -->
-<div class="modal fade" id="modalHisto" tabindex="-1">
-<div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
-<div class="modal-content border-0 shadow-lg">
-    <div class="modal-header border-0" style="background:linear-gradient(135deg,#0d47a1,#1976d2)">
-        <h5 class="modal-title text-white fw-bold">
-            <i class="bi bi-clock-history me-2"></i>Historique — <span id="histo-nom">—</span>
-        </h5>
-        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-    </div>
-    <div class="modal-body p-3">
-
-        <!-- Statistiques -->
-        <div class="row g-2 mb-3" id="histo-stats">
-            <div class="col-md-3">
-                <div class="card text-center p-2 bg-light border-0">
-                    <small class="text-muted">Stock actuel</small>
-                    <div class="fw-bold fs-5 text-primary" id="hs-stock">—</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="card text-center p-2 bg-light border-0">
-                    <small class="text-muted">Total entrées</small>
-                    <div class="fw-bold fs-5 text-success" id="hs-entrees">—</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="card text-center p-2 bg-light border-0">
-                    <small class="text-muted">Total vendu</small>
-                    <div class="fw-bold fs-5 text-danger" id="hs-vendu">—</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="card text-center p-2 bg-light border-0">
-                    <small class="text-muted">CA généré</small>
-                    <div class="fw-bold fs-5 text-info" id="hs-ca">—</div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Onglets -->
-        <ul class="nav nav-tabs" role="tablist">
-            <li class="nav-item">
-                <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-all" type="button">
-                    <i class="bi bi-list-ul me-1"></i>Tout
-                </button>
-            </li>
-            <li class="nav-item">
-                <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-entrees" type="button">
-                    <i class="bi bi-box-arrow-in-down me-1 text-success"></i>Entrées (<span id="cpt-entrees">0</span>)
-                </button>
-            </li>
-            <li class="nav-item">
-                <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-ventes" type="button">
-                    <i class="bi bi-cart-check me-1 text-danger"></i>Ventes (<span id="cpt-ventes">0</span>)
-                </button>
-            </li>
-        </ul>
-
-        <div class="tab-content border border-top-0 p-3" style="max-height:50vh;overflow-y:auto">
-            <div class="tab-pane fade show active" id="tab-all">
-                <div id="histo-all">
-                    <div class="text-center text-muted py-5">
-                        <div class="spinner-border text-primary"></div>
-                        <div class="mt-2">Chargement…</div>
-                    </div>
-                </div>
-            </div>
-            <div class="tab-pane fade" id="tab-entrees">
-                <div id="histo-entrees"></div>
-            </div>
-            <div class="tab-pane fade" id="tab-ventes">
-                <div id="histo-ventes"></div>
-            </div>
-        </div>
-
-    </div>
-    <div class="modal-footer border-0">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Fermer</button>
-    </div>
-</div>
-</div>
-</div>
-
-<!-- ══ SCRIPTS ══ -->
-<script src="../assets/js/jquery-3.7.1.min.js"></script>
-<script src="../assets/js/bootstrap.bundle.min.js"></script>
-<script src="../assets/js/jquery.dataTables.min.js"></script>
-<script src="../assets/js/dataTables.bootstrap5.min.js"></script>
-<script src="../assets/js/dataTables.buttons.min.js"></script>
-<script src="../assets/js/buttons.bootstrap5.min.js"></script>
-<script src="../assets/js/buttons.print.min.js"></script>
-<script src="../assets/js/dataTables.responsive.min.js"></script>
-<script src="../assets/js/responsive.bootstrap5.min.js"></script>
-<script src="../assets/js/jszip.min.js"></script>
-<script src="../assets/js/buttons.html5.min.js"></script>
-
+    <?php
+    layout_fin(<<<'JS'
 <script>
-const devise = "<?= htmlspecialchars($config['devise']) ?>";
-
-$(document).ready(function () {
-    $('#produits-table').DataTable({
-        responsive: true,
-        pageLength: 25,
-        lengthMenu: [[10, 25, 50, 100, -1], [10, 25, 50, 100, 'Tous']],
-        order: [[1, 'asc']],
-        dom: '<"row align-items-center mb-3"<"col-md-6"<"d-flex align-items-center gap-2"lB>><"col-md-6"f>>rt<"row mt-3"<"col-md-5"i><"col-md-7"p>>',
-        buttons: [
-            { extend:'excelHtml5', text:'<i class="bi bi-file-earmark-excel me-1"></i>Excel', className:'btn btn-sm btn-outline-success', exportOptions:{ columns:[0,1,2,3,4,5,6,7] } },
-            { extend:'csvHtml5',   text:'<i class="bi bi-filetype-csv me-1"></i>CSV',         className:'btn btn-sm btn-outline-secondary', exportOptions:{ columns:[0,1,2,3,4,5,6,7] } },
-            { extend:'print',      text:'<i class="bi bi-printer me-1"></i>Imprimer',         className:'btn btn-sm btn-outline-primary',   exportOptions:{ columns:[0,1,2,3,4,5,6,7] },
-              customize:function(win){ $(win.document.body).css('font-size','10pt').prepend('<h4 style="text-align:center">Liste des Produits — <?= htmlspecialchars($config['nom_boutique']) ?></h4>'); } },
-        ],
-        language: { url: 'https://cdn.datatables.net/plug-ins/1.13.8/i18n/fr-FR.json' },
-        columnDefs: [
-            { orderable: false, targets: [8] },
-            { className: 'text-end',    targets: [3, 4] },
-            { className: 'text-center', targets: [5, 6, 7, 8] },
-        ]
+(() => {
+    const f = document.getElementById('f-produit');
+    const cb = document.getElementById('code_barre');
+    // Une douchette envoie « Entrée » après le code : on passe au champ suivant au lieu d'envoyer le formulaire
+    cb.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('nom').focus(); } });
+    document.getElementById('gen-code').addEventListener('click', () => {
+        let b = '02'; for (let i = 0; i < 10; i++) b += Math.floor(Math.random() * 10);
+        let s = 0; for (let i = 0; i < 12; i++) s += (+b[i]) * (i % 2 ? 3 : 1);
+        cb.value = b + ((10 - s % 10) % 10);
+        document.getElementById('apercu-code').innerHTML = '<span class="mono text-secondary">' + cb.value + '<br><small>aperçu après enregistrement</small></span>';
     });
-});
-
-/* ── Marge ── */
-function calculerMarge() {
-    const pa = parseFloat(document.getElementById('f_prix_achat').value) || 0;
-    const pv = parseFloat(document.getElementById('f_prix_vente').value) || 0;
-    const zone = document.getElementById('marge-zone');
-    const box  = document.getElementById('marge-box');
-    if (pa > 0 || pv > 0) {
-        zone.style.display = '';
-        const marge = pv - pa;
-        const pct   = pa > 0 ? ((marge / pa) * 100).toFixed(1) : null;
-        const color = marge >= 0 ? '#1b5e20' : '#b71c1c';
-        const bg    = marge >= 0 ? '#f0faf0' : '#fff0f0';
-        const border= marge >= 0 ? '#2e7d32' : '#c62828';
-        box.style.background = bg; box.style.borderColor = border;
-        document.getElementById('marge-pa').textContent  = new Intl.NumberFormat('fr-FR').format(pa) + ' ' + devise;
-        document.getElementById('marge-val').textContent = (marge>=0?'+':'') + new Intl.NumberFormat('fr-FR').format(marge) + ' ' + devise;
-        document.getElementById('marge-val').style.color = color;
-        document.getElementById('marge-pct').textContent = pct !== null ? pct + ' %' : '—';
-        document.getElementById('marge-pct').style.color = color;
-    } else {
-        zone.style.display = 'none';
-    }
-}
-document.getElementById('f_prix_achat').addEventListener('input', calculerMarge);
-document.getElementById('f_prix_vente').addEventListener('input', function(){ calculerMarge(); majPromoResume(); });
-
-/* ── Promotion ── */
-const cbPromo  = document.getElementById('f_en_promotion');
-const inpPromo = document.getElementById('f_prix_promo');
-const block    = document.getElementById('promo-block');
-
-function togglePromoBlock() {
-    if (cbPromo.checked) {
-        block.classList.remove('disabled');
-        inpPromo.disabled = false;
-    } else {
-        block.classList.add('disabled');
-        inpPromo.disabled = true;
-    }
-    majPromoResume();
-}
-function majPromoResume() {
-    const resume = document.getElementById('promo-resume');
-    const txt    = document.getElementById('promo-resume-text');
-    if (!cbPromo.checked) { resume.style.display='none'; return; }
-    const pv = parseFloat(document.getElementById('f_prix_vente').value) || 0;
-    const pp = parseFloat(inpPromo.value) || 0;
-    if (pp <= 0 || pv <= 0) {
-        resume.style.display=''; resume.className='alert alert-secondary py-2 mb-0 small';
-        txt.textContent = 'Saisissez un prix promo valide.'; return;
-    }
-    if (pp >= pv) {
-        resume.style.display=''; resume.className='alert alert-danger py-2 mb-0 small';
-        txt.textContent = 'Le prix promo doit être inférieur au prix de vente.'; return;
-    }
-    const eco = pv - pp;
-    const pct = ((eco / pv) * 100).toFixed(1);
-    resume.style.display=''; resume.className='alert alert-success py-2 mb-0 small';
-    txt.innerHTML = `Économie : <strong>${new Intl.NumberFormat('fr-FR').format(eco)} ${devise}</strong> (-${pct}%)`;
-}
-cbPromo.addEventListener('change', togglePromoBlock);
-inpPromo.addEventListener('input', majPromoResume);
-
-/* ── Reset ── */
-function resetForm() {
-    document.getElementById('modalTitre').innerHTML = '<i class="bi bi-plus-lg me-2"></i>Nouveau Produit';
-    document.getElementById('f_action').value = 'ajouter';
-    document.getElementById('f_id').value = '';
-    document.getElementById('f_nom').value = '';
-    document.getElementById('f_description').value = '';
-    document.getElementById('f_code_barre').value  = '';
-    document.getElementById('f_prix_achat').value  = '0';
-    document.getElementById('f_prix_vente').value  = '0';
-    document.getElementById('f_stock_alerte').value= '5';
-    cbPromo.checked = false;
-    inpPromo.value  = '0';
-    togglePromoBlock();
-    document.getElementById('marge-zone').style.display = 'none';
-}
-
-/* ── Édition ── */
-function chargerEdit(p) {
-    document.getElementById('modalTitre').innerHTML = '<i class="bi bi-pencil me-2"></i>Modifier le Produit';
-    document.getElementById('f_action').value = 'modifier';
-    document.getElementById('f_id').value     = p.id;
-    document.getElementById('f_nom').value    = p.nom;
-    document.getElementById('f_description').value = p.description || '';
-    document.getElementById('f_code_barre').value  = p.code_barre  || '';
-    document.getElementById('f_prix_achat').value  = p.prix_achat;
-    document.getElementById('f_prix_vente').value  = p.prix_vente;
-    document.getElementById('f_stock_alerte').value= p.stock_alerte;
-    cbPromo.checked = !!parseInt(p.en_promotion || 0);
-    inpPromo.value  = p.prix_promo || '0';
-    togglePromoBlock();
-    calculerMarge();
-    new bootstrap.Modal(document.getElementById('modalProd')).show();
-}
-
-/* ══════════════════════════════════════════
-   HISTORIQUE D'UN PRODUIT
-══════════════════════════════════════════ */
-function fmtDt(s) {
-    const d = new Date(s.replace(' ', 'T'));
-    return d.toLocaleDateString('fr-FR') + ' ' +
-           d.toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'});
-}
-function fmtNb(n) { return Number(n).toLocaleString('fr-FR'); }
-
-function ouvrirHistorique(id, nom) {
-    document.getElementById('histo-nom').textContent = nom;
-    ['histo-all','histo-entrees','histo-ventes'].forEach(k => {
-        document.getElementById(k).innerHTML =
-            '<div class="text-center text-muted py-5"><div class="spinner-border text-primary"></div><div class="mt-2">Chargement…</div></div>';
-    });
-    new bootstrap.Modal(document.getElementById('modalHisto')).show();
-
-    fetch('historique_produit.php?id=' + id)
-        .then(r => r.json())
-        .then(data => {
-            if (!data.success) {
-                document.getElementById('histo-all').innerHTML =
-                    '<div class="alert alert-danger">Erreur : ' + (data.message || 'Inconnue') + '</div>';
-                return;
-            }
-            // Stats
-            document.getElementById('hs-stock').textContent   = fmtNb(data.produit.stock_actuel);
-            document.getElementById('hs-entrees').textContent = '+' + fmtNb(data.totalEntrees);
-            document.getElementById('hs-vendu').textContent   = '-' + fmtNb(data.totalVendu);
-            document.getElementById('hs-ca').textContent      = fmtNb(data.caGenere) + ' ' + devise;
-            document.getElementById('cpt-entrees').textContent = data.entrees.length;
-            document.getElementById('cpt-ventes').textContent  = data.ventes.length;
-
-            // Constructeurs HTML
-            const itemEntree = (e) => `
-                <div class="timeline-item entree">
-                    <div class="d-flex justify-content-between align-items-start">
-                        <div>
-                            <span class="badge bg-success me-1"><i class="bi bi-box-arrow-in-down"></i> Entrée stock</span>
-                            <strong class="text-success">+${fmtNb(e.quantite)} unités</strong>
-                            ${e.commentaire ? `<small class="text-muted ms-2">— ${escapeHtml(e.commentaire)}</small>` : ''}
-                        </div>
-                        <small class="text-muted">${fmtDt(e.created_at)}</small>
-                    </div>
-                    <small class="text-muted">Par ${escapeHtml((e.prenom||'')+' '+(e.unom||''))}</small>
-                </div>`;
-
-            const itemVente = (v) => `
-                <div class="timeline-item vente">
-                    <div class="d-flex justify-content-between align-items-start">
-                        <div>
-                            <span class="badge bg-danger me-1"><i class="bi bi-cart-check"></i> Vente</span>
-                            <strong class="text-danger">-${fmtNb(v.quantite)} unités</strong>
-                            <span class="text-muted ms-2">à ${fmtNb(v.prix_unitaire)} ${devise}</span>
-                            <span class="badge bg-light text-dark ms-1">N° ${escapeHtml(v.numero)}</span>
-                        </div>
-                        <small class="text-muted">${fmtDt(v.created_at)}</small>
-                    </div>
-                    <small class="text-muted">Vendeur : ${escapeHtml((v.prenom||'')+' '+(v.unom||''))} • Total ligne : <strong>${fmtNb(v.prix_unitaire * v.quantite)} ${devise}</strong></small>
-                </div>`;
-
-            // Onglet Entrées
-            document.getElementById('histo-entrees').innerHTML =
-                data.entrees.length ? data.entrees.map(itemEntree).join('')
-                                    : '<div class="text-center text-muted py-4">Aucune entrée enregistrée.</div>';
-
-            // Onglet Ventes
-            document.getElementById('histo-ventes').innerHTML =
-                data.ventes.length ? data.ventes.map(itemVente).join('')
-                                   : '<div class="text-center text-muted py-4">Aucune vente enregistrée.</div>';
-
-            // Onglet "Tout" : fusion + tri par date desc
-            const all = []
-                .concat(data.entrees.map(e => ({ type:'entree', date:e.created_at, html:itemEntree(e) })))
-                .concat(data.ventes.map(v  => ({ type:'vente',  date:v.created_at, html:itemVente(v)  })))
-                .sort((a,b) => new Date(b.date) - new Date(a.date));
-
-            document.getElementById('histo-all').innerHTML =
-                all.length ? all.map(x => x.html).join('')
-                           : '<div class="text-center text-muted py-4">Aucune opération enregistrée.</div>';
-        })
-        .catch(err => {
-            document.getElementById('histo-all').innerHTML =
-                '<div class="alert alert-danger">Erreur réseau : ' + err.message + '</div>';
-        });
-}
-
-function escapeHtml(s) {
-    return String(s ?? '').replace(/[&<>"']/g, m => ({
-        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-    }[m]));
-}
+    const pa = document.getElementById('prix_achat'), pv = document.getElementById('prix_vente'), g = document.getElementById('groupe_taxe');
+    const num = (el) => parseFloat(el.value.replace(/\s/g, '').replace(',', '.')) || 0;
+    const marge = () => {
+        const taux = parseFloat(g.selectedOptions[0].dataset.taux) || 0;
+        const ht = num(pv) / (1 + taux / 100), achat = num(pa);
+        const el = document.getElementById('marge');
+        if (!num(pv) || !achat) { el.textContent = '—'; el.className = 'form-control-plaintext fw-bold'; return; }
+        const m = ht - achat;
+        el.textContent = Math.round(m).toLocaleString('fr-FR') + ' (' + Math.round(m / ht * 100) + ' % du HT)';
+        el.className = 'form-control-plaintext fw-bold ' + (m < 0 ? 'text-danger' : 'text-success');
+    };
+    [pa, pv, g].forEach((el) => el.addEventListener('input', marge)); marge();
+    const poids = document.getElementById('vendu_au_poids'), zone = document.getElementById('zone-plu'), unite = document.getElementById('unite');
+    const majPoids = () => { zone.hidden = !poids.checked; if (poids.checked && unite.value === 'piece') unite.value = 'kg'; };
+    poids.addEventListener('change', majPoids); majPoids();
+})();
 </script>
+JS);
+    exit;
+}
 
-</body>
-</html>
+// ---------------------------------------------------------------------
+//  Liste
+// ---------------------------------------------------------------------
+$q      = trim((string) ($_GET['q'] ?? ''));
+$fCat   = (int) ($_GET['categorie'] ?? 0);
+$fEtat  = (string) ($_GET['etat'] ?? '');
+$page   = max(1, (int) ($_GET['page'] ?? 1));
+$parPage = 50;
+
+$where = ['1=1'];
+$args  = [];
+if ($q !== '')      { $where[] = '(p.nom LIKE ? OR p.code_barre LIKE ? OR p.code_plu = ?)'; array_push($args, "%$q%", "$q%", $q); }
+if ($fCat)          { $where[] = 'p.categorie_id = ?'; $args[] = $fCat; }
+if ($fEtat === 'alerte')   $where[] = 'p.actif = 1 AND p.stock <= p.stock_alerte';
+if ($fEtat === 'inactif')  $where[] = 'p.actif = 0';
+if ($fEtat === 'sans_code') $where[] = "(p.code_barre IS NULL OR p.code_barre = '') AND p.vendu_au_poids = 0";
+$w = implode(' AND ', $where);
+
+$st = $db->prepare("SELECT COUNT(*) FROM produits p WHERE $w");
+$st->execute($args);
+$total = (int) $st->fetchColumn();
+$st = $db->prepare("SELECT p.*, c.nom categorie, c.couleur FROM produits p LEFT JOIN categories c ON c.id = p.categorie_id WHERE $w ORDER BY p.nom LIMIT $parPage OFFSET " . (($page - 1) * $parPage));
+$st->execute($args);
+$produits = $st->fetchAll();
+
+layout_debut('Produits', 'produits',
+    '<a class="btn btn-outline-secondary" href="?export=csv"><i class="bi bi-download me-1" aria-hidden="true"></i>Exporter</a>'
+  . '<button class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#m-import"><i class="bi bi-upload me-1" aria-hidden="true"></i>Importer</button>'
+  . '<a class="btn btn-primary" href="?edit=0"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Nouveau produit</a>');
+?>
+<form class="carte carte-corps filtres mb-3" method="get" role="search">
+    <div class="flex-grow-1"><label class="form-label" for="q">Rechercher (nom, code-barres, PLU)</label>
+        <input class="form-control" id="q" name="q" value="<?= e($q) ?>" placeholder="Scannez ou tapez…" autofocus></div>
+    <div><label class="form-label" for="categorie">Catégorie</label>
+        <select class="form-select" id="categorie" name="categorie"><option value="0">Toutes</option>
+            <?php foreach ($categories as $c): ?><option value="<?= (int) $c['id'] ?>" <?= $fCat === (int) $c['id'] ? 'selected' : '' ?>><?= e($c['nom']) ?></option><?php endforeach; ?>
+        </select></div>
+    <div><label class="form-label" for="etat">Filtre</label>
+        <select class="form-select" id="etat" name="etat">
+            <?php foreach (['' => 'Tous', 'alerte' => 'Stock en alerte', 'sans_code' => 'Sans code-barres', 'inactif' => 'Inactifs'] as $k => $l): ?><option value="<?= $k ?>" <?= $fEtat === $k ? 'selected' : '' ?>><?= $l ?></option><?php endforeach; ?>
+        </select></div>
+    <div><button class="btn btn-outline-primary"><i class="bi bi-search me-1" aria-hidden="true"></i>Filtrer</button></div>
+</form>
+
+<section class="carte">
+    <div class="carte-tete"><h2><?= $total ?> produit(s)</h2></div>
+    <div class="table-responsive">
+        <table class="table table-hover">
+            <thead><tr><th>Produit</th><th>Code-barres / PLU</th><th>Catégorie</th><th>Taxe</th><th class="num">Prix TTC</th><th class="num">Stock</th><th></th></tr></thead>
+            <tbody>
+            <?php foreach ($produits as $p): $alerte = $p['stock'] <= $p['stock_alerte']; ?>
+                <tr class="<?= $p['actif'] ? '' : 'text-secondary' ?>">
+                    <td><a class="fw-semibold text-body" href="?edit=<?= (int) $p['id'] ?>"><?= e($p['nom']) ?></a>
+                        <?php if ($p['touche_rapide']): ?><span class="pastille pastille-neutre ms-1">Touche rapide</span><?php endif; ?>
+                        <?php if (!$p['actif']): ?><span class="pastille pastille-neutre ms-1">Inactif</span><?php endif; ?></td>
+                    <td class="mono small"><?= $p['vendu_au_poids'] ? 'PLU ' . e($p['code_plu']) . ' <span class="text-secondary">(poids)</span>' : (e($p['code_barre']) ?: '<span class="text-warning">aucun</span>') ?></td>
+                    <td><?php if ($p['categorie']): ?><span class="d-inline-block rounded-circle me-1" style="width:8px;height:8px;background:<?= e($p['couleur']) ?>"></span><?= e($p['categorie']) ?><?php endif; ?></td>
+                    <td><span class="tag-taxe"><?= e($p['groupe_taxe']) ?></span></td>
+                    <td class="num fw-bold"><?= money($p['prix_vente'], false) ?><?= $p['unite'] !== 'piece' ? '<span class="text-secondary fw-normal">/' . ($p['unite'] === 'kg' ? 'kg' : 'L') . '</span>' : '' ?></td>
+                    <td class="num <?= $alerte ? ($p['stock'] <= 0 ? 'text-danger fw-bold' : 'text-warning fw-bold') : '' ?>"><?= e(fmt_qte($p['stock'], $p['unite'])) ?></td>
+                    <td class="text-end text-nowrap">
+                        <a class="btn btn-sm btn-outline-secondary btn-icon" href="?edit=<?= (int) $p['id'] ?>" aria-label="Modifier <?= e($p['nom']) ?>"><i class="bi bi-pencil" aria-hidden="true"></i></a>
+                        <form method="post" class="d-inline" data-confirm="Supprimer « <?= e($p['nom']) ?> » ? (s'il a déjà été vendu, il sera seulement désactivé)">
+                            <?= csrf_field() ?><input type="hidden" name="action" value="supprimer"><input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
+                            <button class="btn btn-sm btn-outline-danger btn-icon" aria-label="Supprimer <?= e($p['nom']) ?>"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+                        </form>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+        <?php if (!$produits): ?><div class="vide"><i class="bi bi-box-seam" aria-hidden="true"></i>Aucun produit ne correspond.</div><?php endif; ?>
+    </div>
+    <div class="carte-corps d-flex justify-content-end"><?= pagination($total, $page, $parPage, ['q' => $q, 'categorie' => $fCat, 'etat' => $fEtat]) ?></div>
+</section>
+
+<div class="modal fade" id="m-import" tabindex="-1" aria-labelledby="m-import-titre" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form class="modal-content" method="post" enctype="multipart/form-data">
+            <div class="modal-header"><h2 class="modal-title fs-5" id="m-import-titre">Importer des produits (CSV)</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fermer"></button></div>
+            <div class="modal-body">
+                <?= csrf_field() ?><input type="hidden" name="action" value="import">
+                <p class="small">Fichier CSV, séparateur <strong>point-virgule</strong>, première ligne = en-têtes. Colonnes reconnues :</p>
+                <p class="mono small bg-light p-2 rounded">code_barre;code_plu;nom;categorie;groupe_taxe;prix_achat;prix_vente;unite;vendu_au_poids;stock;stock_alerte;touche_rapide</p>
+                <p class="small text-secondary">Obligatoires : <strong>nom</strong> et <strong>prix_vente</strong>. Un produit dont le code-barres existe déjà est mis à jour. Astuce : exportez d'abord pour obtenir un modèle.</p>
+                <label class="form-label" for="csv">Fichier</label>
+                <input class="form-control" type="file" id="csv" name="csv" accept=".csv,text/csv" required>
+            </div>
+            <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Annuler</button><button class="btn btn-primary">Importer</button></div>
+        </form>
+    </div>
+</div>
+<?php layout_fin();
