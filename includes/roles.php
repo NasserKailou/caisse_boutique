@@ -10,7 +10,8 @@ declare(strict_types=1);
 
 const ROLES = [
     'admin'      => 'Administrateur',
-    'vendeur'    => 'Caissier / vendeur',
+    'caissier'   => 'Caissier (vend et encaisse)',
+    'vendeur'    => 'Vendeur (prépare, envoie à la caisse)',
     'pharmacien' => 'Pharmacien',
     'accueil'    => 'Accueil / secrétariat',
     'medecin'    => 'Médecin',
@@ -26,17 +27,20 @@ const MODULES = [
 
 /** Permission => rôles autorisés (en plus de l'administrateur). */
 const PERMISSIONS = [
-    'caisse.alimentation'   => ['vendeur'],
-    'caisse.pharmacie'      => ['vendeur', 'pharmacien'],
+    'caisse.alimentation'   => ['caissier', 'vendeur'],           // écran de caisse (le vendeur y prépare les paniers)
+    'caisse.pharmacie'      => ['caissier', 'vendeur', 'pharmacien'],
+    'caisse.encaisser'      => ['caissier', 'pharmacien'],        // encaisser et émettre la facture certifiée
+    'ventes.annuler'        => ['caissier', 'pharmacien'],        // annuler une facture (avoir) — si autorisé dans les paramètres
+    'factures.situation'    => ['caissier', 'pharmacien', 'accueil'],   // factures, situation, rapports imprimables
     'pharmacie.catalogue'   => ['pharmacien'],
     'pharmacie.stock'       => ['pharmacien'],
-    'file.guichet'          => ['vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'],
-    'file.borne'            => ['vendeur', 'pharmacien', 'accueil'],
-    'clinique.patients'     => ['accueil', 'vendeur', 'medecin', 'infirmier', 'laborantin'],
-    'clinique.consultations'=> ['accueil', 'vendeur', 'medecin', 'infirmier', 'laborantin'],
-    'clinique.creer'        => ['accueil', 'vendeur'],            // nouvelle consultation + encaissement
-    'clinique.facturer'     => ['accueil', 'vendeur'],            // encaisser examens / soins
-    'clinique.prescrire'    => ['accueil', 'vendeur', 'medecin', 'infirmier'],   // ajouter examens / soins
+    'file.guichet'          => ['caissier', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'],
+    'file.borne'            => ['caissier', 'vendeur', 'pharmacien', 'accueil'],
+    'clinique.patients'     => ['accueil', 'caissier', 'medecin', 'infirmier', 'laborantin'],
+    'clinique.consultations'=> ['accueil', 'caissier', 'medecin', 'infirmier', 'laborantin'],
+    'clinique.creer'        => ['accueil', 'caissier'],           // nouvelle consultation + encaissement
+    'clinique.facturer'     => ['accueil', 'caissier'],           // encaisser examens / soins
+    'clinique.prescrire'    => ['accueil', 'caissier', 'medecin', 'infirmier'],   // ajouter examens / soins
     'clinique.medical'      => ['medecin'],                       // observation, diagnostic, ordonnance
     'clinique.constantes'   => ['medecin', 'infirmier'],
     'clinique.dossier'      => ['medecin', 'infirmier'],          // antécédents, historique médical
@@ -80,6 +84,7 @@ function peut(string $perm, ?array $u = null): bool
     $module = module_de_permission($perm);
     if ($module && !module_actif($module)) return false;
     if ($perm === 'admin') return $u['role'] === 'admin';
+    if ($perm === 'ventes.annuler' && $u['role'] !== 'admin' && param('annulation_caissier', '1') !== '1') return false;
     if ($u['role'] === 'admin') return true;
     return in_array($u['role'], PERMISSIONS[$perm] ?? [], true);
 }
@@ -90,6 +95,7 @@ function exiger_perm(string ...$perms): array
     $u = utilisateur();
     if (!$u) {
         if (requete_json()) json_reponse(['ok' => false, 'message' => 'Non connecté.'], 401);
+        memoriser_retour();
         rediriger('auth/login.php');
     }
     foreach ($perms as $p) {
@@ -107,6 +113,8 @@ function page_accueil(string $role): string
     $clinique = in_array('clinique', $m, true);
     return match (true) {
         $role === 'admin'                                         => 'admin/index.php',
+        in_array($role, ['caissier', 'vendeur'], true) && !in_array('alimentation', $m, true) && in_array('pharmacie', $m, true)
+                                                                  => 'caisse/index.php?module=pharmacie',
         $role === 'pharmacien' && in_array('pharmacie', $m, true) => 'caisse/index.php?module=pharmacie',
         $role === 'accueil' && $clinique                          => 'clinique/consultations.php',
         $role === 'medecin' && $clinique                          => 'clinique/index.php',
@@ -160,6 +168,7 @@ function menu_gestion(): array
             ['admin/index.php',    'speedometer2',   'Tableau de bord', 'admin', 0],
             ['admin/ventes.php',   'receipt',        'Factures certifiées', 'admin',
                 $estAdmin ? $compte("SELECT COUNT(*) FROM ventes WHERE statut_dgi <> 'certifiee'") : 0],
+            ['factures/index.php', 'receipt-cutoff', 'Factures & situation', 'factures.situation', 0],
             ['admin/rapports.php', 'bar-chart-line', 'Rapports', 'admin', 0],
         ],
         'Alimentation' => [

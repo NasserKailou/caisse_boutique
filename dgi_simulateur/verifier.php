@@ -67,6 +67,7 @@ $valide = $res && !empty($res['valid']);
             <dt>Code</dt><dd class="font-monospace small"><?= e($res['code']) ?></dd>
         </dl>
     <?php endif; ?>
+    <?= signature_editeur() ?>
 </main>
 </body>
 </html>

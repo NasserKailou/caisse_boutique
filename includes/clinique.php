@@ -108,6 +108,30 @@ function rechercher_patients(string $q, int $limite = 10): array
     ], $st->fetchAll());
 }
 
+/**
+ * Recherche par numéro de téléphone (dès 3 chiffres saisis, à l'accueil) : renvoie la fiche
+ * complète pour pré-remplir le formulaire. Les séparateurs (espaces, +, -, .) sont ignorés.
+ */
+function rechercher_patients_tel(string $tel, int $limite = 8): array
+{
+    $chiffres = preg_replace('/\D/', '', $tel);
+    if (strlen($chiffres) < 3) return [];
+    $st = getDB()->prepare("SELECT p.*, pa.nom AS partenaire_nom, pa.taux_couverture AS taux_partenaire
+                            FROM patients p LEFT JOIN partenaires pa ON pa.id = p.partenaire_id
+                            WHERE p.actif = 1 AND REGEXP_REPLACE(COALESCE(p.telephone, ''), '[^0-9]', '') LIKE :t
+                            ORDER BY (REGEXP_REPLACE(COALESCE(p.telephone, ''), '[^0-9]', '') LIKE :debut) DESC, p.nom, p.prenom
+                            LIMIT " . (int) $limite);
+    $st->execute([':t' => "%$chiffres%", ':debut' => "$chiffres%"]);
+    return array_map(fn($p) => [
+        'id' => (int) $p['id'], 'numero' => $p['numero'], 'nom' => nom_patient($p),
+        'nom_seul' => $p['nom'], 'prenom' => $p['prenom'], 'sexe' => $p['sexe'], 'date_naissance' => $p['date_naissance'],
+        'age' => age_patient($p), 'telephone' => $p['telephone'], 'adresse' => $p['adresse'],
+        'partenaire_id' => $p['partenaire_id'] ? (int) $p['partenaire_id'] : null, 'partenaire' => $p['partenaire_nom'],
+        'numero_assure' => $p['numero_assure'], 'structure' => $p['structure'],
+        'taux' => $p['partenaire_id'] ? (float) ($p['taux_couverture'] ?? $p['taux_partenaire']) : null,
+    ], $st->fetchAll());
+}
+
 // ---------------------------------------------------------------------
 //  Catalogue des actes et tarification
 // ---------------------------------------------------------------------

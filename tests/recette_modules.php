@@ -97,8 +97,18 @@ try {
     echo "== 3. Pharmacie : ordonnance, lots FEFO, tiers payant\n";
     param_definir('certif_canal', 'emcf_sim');
     $prodOrdo = (int) un("SELECT id FROM produits WHERE module = 'pharmacie' AND actif = 1 AND ordonnance_requise = 1 AND stock > 2 LIMIT 1");
+    // Par défaut l'ordonnance n'est pas bloquante (fluidité de la caisse) : vente acceptée, tracée au journal
+    param_definir('pharma_ordonnance_bloquante', '0');
+    $id = enregistrer_vente([['id' => $prodOrdo, 'quantite' => 1]], $especes, [], $fatima, ['module' => 'pharmacie']);
+    $v  = certifier_vente($id);
+    verifier('Sans ordonnance : vente acceptée et certifiée (non bloquant)', $v['statut_dgi'] === 'certifiee');
+    verifier('Sans ordonnance : vente faite sur le client par défaut', charger_vente($id)['client_nom'] === param('pharma_client_defaut', 'Client 1'));
+    verifier('Sans ordonnance : tracé au journal', (int) un("SELECT COUNT(*) FROM journal WHERE action = 'vente_sans_ordonnance' AND details LIKE " . getDB()->quote($v['numero'] . '%')) === 1);
+    // Mode strict (paramètre) : refusée sans prescripteur
+    param_definir('pharma_ordonnance_bloquante', '1');
     $msg = leve(fn() => enregistrer_vente([['id' => $prodOrdo, 'quantite' => 1]], $especes, [], $fatima, ['module' => 'pharmacie']));
-    verifier('Médicament sur ordonnance refusé sans prescripteur', $msg !== null && str_contains($msg, 'Ordonnance obligatoire'), (string) $msg);
+    verifier('Mode strict : médicament sur ordonnance refusé sans prescripteur', $msg !== null && str_contains($msg, 'Ordonnance obligatoire'), (string) $msg);
+    param_definir('pharma_ordonnance_bloquante', '0');
     $id = enregistrer_vente([['id' => $prodOrdo, 'quantite' => 1]], $especes, [], $fatima, ['module' => 'pharmacie', 'prescripteur' => 'Dr Recette']);
     verifier('Accepté avec le prescripteur', $id > 0 && certifier_vente($id)['statut_dgi'] === 'certifiee');
 

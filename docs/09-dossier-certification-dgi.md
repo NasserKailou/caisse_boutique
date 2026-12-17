@@ -35,7 +35,7 @@ Les trois activités partagent **une seule numérotation, un seul moteur de cert
 1. **Numérotation** continue par type et par année (`FV-2026-000001`, `FA-2026-000001`), attribuée par une table de séquences verrouillée dans la même transaction que la facture. Aucune suppression de facture n'est possible depuis l'application.
 2. **Prix et taxes recalculés par le serveur** : un prix éventuellement envoyé par le navigateur est ignoré (contrôlé par la recette automatisée).
 3. **La facture est enregistrée avant la certification.** Si le MCF ou l'API ne répond pas, elle reste « en attente » ou « échec » ; elle est certifiée plus tard **sous le même numéro** (bouton de relance, ou « Certifier les factures en attente »). Le ticket non certifié porte la mention « EN ATTENTE DE CERTIFICATION ».
-4. **Avoir** : une facture ne se corrige jamais ; on émet une FA qui référence la FV d'origine (totale, ou sur une partie des lignes). Seul l'administrateur peut émettre un avoir. Un avoir est certifié **par le même canal que sa facture d'origine**, même si le canal configuré a changé entre-temps. Une ligne déjà remboursée ne peut pas l'être une seconde fois.
+4. **Avoir** : une facture ne se corrige jamais ; on émet une FA qui référence la FV d'origine (totale, ou sur une partie des lignes). L'avoir est émis par l'administrateur ou, si le paramètre *Annulation par les caissiers* est actif (par défaut), par un caissier depuis la caisse ou *Factures & situation*, avec un **motif obligatoire** tracé au journal ; une facture déjà annulée ne peut pas l'être une seconde fois. Un avoir est certifié **par le même canal que sa facture d'origine**, même si le canal configuré a changé entre-temps. Une ligne déjà remboursée ne peut pas l'être une seconde fois.
 
 ## 9.3 Canaux de certification
 
@@ -112,7 +112,7 @@ Le format officiel n'étant pas encore communiqué, l'adaptation éventuelle se 
 ## 9.6 Sécurité des accès
 
 - Comptes nominatifs, mots de passe et codes PIN chiffrés (bcrypt), blocage après des échecs répétés.
-- **Sept rôles** (administrateur, caissier, pharmacien, accueil, médecin, infirmier, laborantin) ; chaque page et chaque action vérifie la permission correspondante. Seul l'administrateur peut émettre un avoir ou changer le canal et l'environnement de certification.
+- **Huit rôles** (administrateur, caissier, vendeur, pharmacien, accueil, médecin, infirmier, laborantin) ; chaque page et chaque action vérifie la permission correspondante. Le vendeur ne peut ni encaisser ni annuler ; seul l'administrateur peut changer le canal et l'environnement de certification.
 - Jeton anti-CSRF sur toutes les actions ; en-têtes de sécurité HTTP ; dossiers techniques (`includes/`, `config/`, `sql/`, `install/`, `mcf/`) interdits d'accès par le web.
 
 ## 9.7 Spécificités par activité

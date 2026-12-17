@@ -26,7 +26,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $user = $st->fetch();
         if ($user && preg_match('/^\d{4,6}$/', $pin) && password_verify($pin, $user['pin'])) {
             connecter($user);
-            rediriger(page_accueil($user['role']));
+            rediriger_apres_login($user['role']);
         }
         enregistrer_echec($user['username'] ?? "#$id");
         $erreur = 'Code PIN incorrect.';
@@ -42,7 +42,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                    ->execute([':h' => password_hash($mdp, PASSWORD_DEFAULT), ':id' => $user['id']]);
             }
             connecter($user);
-            rediriger(page_accueil($user['role']));
+            rediriger_apres_login($user['role']);
         }
         enregistrer_echec($login);
         $erreur = 'Identifiant ou mot de passe incorrect.';
@@ -51,7 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // Connexion rapide par PIN : tout le personnel sauf l'administrateur
 $caissiers = $db->query("SELECT id, prenom, nom, role FROM utilisateurs WHERE actif = 1 AND role <> 'admin' AND pin IS NOT NULL
-                         ORDER BY FIELD(role, 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), prenom")->fetchAll();
+                         ORDER BY FIELD(role, 'caissier', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), prenom")->fetchAll();
 $logo = logo_url();
 $nomBoutique = param('boutique_nom', APP_NOM);
 ?>
@@ -71,7 +71,7 @@ $nomBoutique = param('boutique_nom', APP_NOM);
     <div class="login-tete">
         <div class="logo"><?php if ($logo): ?><img src="<?= e($logo) ?>" alt=""><?php else: ?><i class="bi bi-basket2-fill" aria-hidden="true"></i><?php endif; ?></div>
         <h1><?= e($nomBoutique) ?></h1>
-        <div class="text-secondary small">Caisse certifiée · <?= e(implode(' · ', array_map(fn($m) => MODULES[$m][0], modules_actifs()))) ?></div>
+        <div class="text-secondary small"><?= e(APP_NOM) ?> · <?= e(implode(' · ', array_map(fn($m) => MODULES[$m][0], modules_actifs()))) ?></div>
     </div>
 
     <div class="login-onglets" role="tablist">
@@ -137,6 +137,7 @@ $nomBoutique = param('boutique_nom', APP_NOM);
             </form>
         </section>
     </div>
+    <?= signature_editeur() ?>
 </main>
 
 <script>

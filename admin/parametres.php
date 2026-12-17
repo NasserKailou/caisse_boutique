@@ -64,6 +64,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 param_definir('pharma_alerte_jours', (string) max(7, min(730, (int) ($_POST['pharma_alerte_jours'] ?? 90))));
                 param_definir('clinique_medecin_obligatoire', isset($_POST['clinique_medecin_obligatoire']) ? '1' : '0');
                 param_definir('clinique_mention_recu', texte('clinique_mention_recu', 255));
+                param_definir('pharma_client_defaut', texte('pharma_client_defaut', 150) ?: 'Client 1');
+                param_definir('pharma_ordonnance_bloquante', isset($_POST['pharma_ordonnance_bloquante']) ? '1' : '0');
+                param_definir('annulation_caissier', isset($_POST['annulation_caissier']) ? '1' : '0');
                 audit('parametres', 'Pharmacie & clinique');
                 flash('Paramètres pharmacie et clinique enregistrés.');
                 break;
@@ -297,6 +300,16 @@ layout_debut('Paramètres', 'parametres');
                     <div class="form-text">Les lots qui périment dans ce délai sont signalés.</div></div>
                 <div class="col-md-8"><label class="form-label" for="clinique_mention_recu">Mention sur les reçus de la clinique</label>
                     <input class="form-control" id="clinique_mention_recu" name="clinique_mention_recu" maxlength="255" value="<?= e($p['clinique_mention_recu'] ?? '') ?>"></div>
+                <div class="col-md-4"><label class="form-label" for="pharma_client_defaut">Client par défaut (pharmacie)</label>
+                    <input class="form-control" id="pharma_client_defaut" name="pharma_client_defaut" maxlength="150" value="<?= e($p['pharma_client_defaut'] ?? 'Client 1') ?>">
+                    <div class="form-text">Nom porté sur la facture quand le client ne donne pas le sien.</div></div>
+                <div class="col-md-8 d-flex flex-column justify-content-center gap-2">
+                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="pharma_ordonnance_bloquante" name="pharma_ordonnance_bloquante" <?= ($p['pharma_ordonnance_bloquante'] ?? '0') === '1' ? 'checked' : '' ?>>
+                        <label class="form-check-label" for="pharma_ordonnance_bloquante">Bloquer la vente d'un médicament sur ordonnance sans prescripteur</label>
+                        <div class="form-text">Désactivé : la caisse affiche un avertissement, la vente passe et l'écart est inscrit au journal d'audit.</div></div>
+                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="annulation_caissier" name="annulation_caissier" <?= ($p['annulation_caissier'] ?? '1') === '1' ? 'checked' : '' ?>>
+                        <label class="form-check-label" for="annulation_caissier">Les caissiers peuvent annuler une facture (facture d'avoir certifiée, motif obligatoire)</label></div>
+                </div>
                 <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="clinique_medecin_obligatoire" name="clinique_medecin_obligatoire" <?= ($p['clinique_medecin_obligatoire'] ?? '1') === '1' ? 'checked' : '' ?>>
                     <label class="form-check-label" for="clinique_medecin_obligatoire">Médecin obligatoire à l'enregistrement d'une consultation</label></div></div>
                 <div class="col-12 d-flex flex-wrap gap-2">

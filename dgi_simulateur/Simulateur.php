@@ -373,7 +373,7 @@ final class DgiSimulateur
             $proto = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
             $base  = $proto . '://' . $hote . BASE_URL;
         }
-        return $base . '/dgi_simulateur/verifier.php?c=' . rawurlencode($code);
+        return $base . '/dgi_simulateur/verifier?c=' . rawurlencode($code);
     }
 
     private static function secret(): string

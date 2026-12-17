@@ -27,7 +27,7 @@ CREATE TABLE utilisateurs (
     username            VARCHAR(50)  NOT NULL UNIQUE,
     password            VARCHAR(255) NOT NULL,              -- bcrypt
     pin                 VARCHAR(255) NULL,                  -- bcrypt du code PIN (connexion rapide)
-    role                ENUM('admin','vendeur','pharmacien','accueil','medecin','infirmier','laborantin') NOT NULL DEFAULT 'vendeur',
+    role                ENUM('admin','caissier','vendeur','pharmacien','accueil','medecin','infirmier','laborantin') NOT NULL DEFAULT 'caissier',
     guichet             VARCHAR(30) NULL,                   -- guichet par défaut (file d'attente)
     actif               TINYINT(1) NOT NULL DEFAULT 1,
     derniere_connexion  DATETIME NULL,
@@ -432,11 +432,19 @@ CREATE TABLE paniers_attente (
     module      ENUM('alimentation','pharmacie') NOT NULL,
     libelle     VARCHAR(150) NOT NULL,
     contenu     MEDIUMTEXT NOT NULL,                          -- JSON : lignes + infos patient / assurance
+    destination ENUM('attente','caisse') NOT NULL DEFAULT 'attente', -- attente = mis de côté ; caisse = envoyé par un vendeur à la caisse
+    numero      SMALLINT NULL,                                -- n° du bon du jour (paniers envoyés à la caisse)
+    client      VARCHAR(150) NULL,
+    total       DECIMAL(12,2) NULL,                           -- aperçu calculé à l'envoi (la caisse recalcule)
     ticket_id   INT NULL,
     cree_par    INT NULL,
-    statut      ENUM('attente','repris','abandonne') NOT NULL DEFAULT 'attente',
+    statut      ENUM('attente','encours','repris','abandonne') NOT NULL DEFAULT 'attente',
+    repris_par  INT NULL,                                     -- caissier qui encaisse
+    vente_id    INT NULL,                                     -- facture émise
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    KEY idx_statut (module, statut)
+    updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_statut (module, statut),
+    KEY idx_dest (destination, statut, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------
@@ -454,7 +462,8 @@ CREATE TABLE ventes (
     source              VARCHAR(20) NOT NULL DEFAULT 'caisse',   -- caisse, comptoir, consultation, examens, soins
     source_id           INT NULL,                                -- consultation_id…
     vente_origine_id    INT NULL,                                -- FA : facture annulée
-    vendeur_id          INT NOT NULL,
+    vendeur_id          INT NOT NULL,                            -- caissier qui a encaissé / émis
+    prepare_par         INT NULL,                                -- vendeur qui a préparé le panier (vente envoyée à la caisse)
     client_nom          VARCHAR(150) NULL,
     client_nif          VARCHAR(30)  NULL,
     client_tel          VARCHAR(30)  NULL,

@@ -1,6 +1,6 @@
 <?php
 /**
- * Installation de la Caisse certifiée multi-modules (ligne de commande uniquement).
+ * Installation de kobi-Soft (Kobi MultiServices), caisse certifiée multi-modules (ligne de commande uniquement).
  * Modules : Alimentation · Pharmacie · Clinique / cabinet médical · Files d'attente.
  *
  *   php install/install.php               installe (refuse si la base contient déjà des tables)
@@ -20,7 +20,7 @@ $sansDemo = in_array('--sans-demo', $argv, true);
 function ok(string $m): void { echo "  \u{2713} $m\n"; }
 function ko(string $m): void { echo "  ! $m\n"; }
 
-echo "\n== Caisse certifiée — installation ==\n";
+echo "\n== kobi-Soft — installation ==\n";
 
 // 1. Base de données ----------------------------------------------------------
 $srv = new PDO('mysql:host=' . DB_HOST . ';charset=utf8mb4', DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -83,6 +83,9 @@ $params = [
     'pharma_alerte_jours'         => '90',
     'clinique_medecin_obligatoire'=> '1',
     'clinique_mention_recu'       => 'Conservez ce reçu : il est exigé pour les résultats.',
+    'pharma_client_defaut'        => 'Client 1',   // client des ventes au comptoir sans nom
+    'pharma_ordonnance_bloquante' => '0',          // 0 = avertir seulement (la vente passe, tracée au journal)
+    'annulation_caissier'         => '1',          // les caissiers peuvent annuler une facture (avoir certifié)
     'url_publique'       => '',
     // Certification
     'certif_environnement' => 'TEST',          // TEST | PRODUCTION
@@ -134,8 +137,10 @@ ok("Dossier d'échange MCF : $dossierMcf");
 // [nom, prénom, identifiant, mot de passe, PIN, rôle, guichet, fonction personnel, spécialité]
 $comptes = [
     ['Admin',    'Système',  'admin',    'Admin@2026',  null,   'admin',      null,        null,         null],
-    ['Moussa',   'Aïcha',    'aicha',    'Caisse@2026', '1234', 'vendeur',    'Caisse 1',  null,         null],
-    ['Issoufou', 'Ibrahim',  'ibrahim',  'Caisse@2026', '5678', 'vendeur',    'Caisse 2',  null,         null],
+    ['Moussa',   'Aïcha',    'aicha',    'Caisse@2026', '1234', 'caissier',   'Caisse 1',  null,         null],
+    ['Issoufou', 'Ibrahim',  'ibrahim',  'Caisse@2026', '5678', 'caissier',   'Caisse 2',  null,         null],
+    ['Adamou',   'Salamatou','salamatou','Caisse@2026', '1470', 'caissier',   'Caisse pharmacie', null,  null],
+    ['Ali',      'Boubacar', 'boubacar', 'Caisse@2026', '3690', 'vendeur',    'Comptoir 2', null,        null],
     ['Hamani',   'Fatima',   'fatima',   'Caisse@2026', '2468', 'pharmacien', 'Comptoir 1','pharmacien', null],
     ['Sani',     'Mariama',  'mariama',  'Caisse@2026', '1357', 'accueil',    'Accueil',   'administratif', null],
     ['Abdou',    'Moussa',   'drabdou',  'Caisse@2026', '9999', 'medecin',    'Bureau 1',  'medecin',    'Médecine générale'],
@@ -505,6 +510,6 @@ echo "\nInstallation terminée.\n";
 echo "  Ouvrir      : http://localhost:8085/caisse_boutique/\n";
 echo "  Admin       : admin / Admin@2026\n";
 echo "  Autres comptes (mot de passe Caisse@2026) :\n";
-echo "    aicha, ibrahim (vendeurs · PIN 1234 / 5678)   fatima (pharmacien · PIN 2468)\n";
+echo "    aicha, ibrahim, salamatou (caissiers · PIN 1234 / 5678 / 1470)   boubacar (vendeur pharmacie · 3690)   fatima (pharmacien · 2468)\n";
 echo "    mariama (accueil · 1357)   drabdou, drgarba (médecins · 9999 / 8888)\n";
 echo "    hawa (infirmier · 4444)    oumar (laborantin · 7777)\n\n";

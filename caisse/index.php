@@ -33,6 +33,11 @@ $config = [
     'autoPrint' => param('ticket_auto_print', '0') === '1',
     'userId'    => $u['id'],
     'file'      => $fileActive,
+    'encaisser' => peut('caisse.encaisser'),          // false : vendeur → « Envoyer à la caisse »
+    'annuler'   => peut('ventes.annuler'),
+    'ordoBloquante' => param('pharma_ordonnance_bloquante', '0') === '1',
+    'clientDefaut'  => $pharma ? (string) param('pharma_client_defaut', 'Client 1') : '',
+    'bon'       => url('caisse/bon.php'),
     'partenaires' => array_map(fn($p) => ['id' => (int) $p['id'], 'nom' => $p['nom'], 'taux' => (float) $p['taux_couverture']], $partenaires),
     'rapides'   => array_map(fn($p) => [
         'id' => (int) $p['id'], 'nom' => $p['nom'], 'code_barre' => $p['code_barre'], 'prix' => (float) $p['prix_vente'],
@@ -40,7 +45,8 @@ $config = [
         'ordonnance' => (bool) $p['ordonnance_requise'],
     ], $rapides),
 ];
-$titre = $pharma ? 'Comptoir pharmacie' : 'Caisse';
+$encaisser = peut('caisse.encaisser');
+$titre = ($pharma ? 'Comptoir pharmacie' : 'Caisse') . ($encaisser ? '' : ' — vendeur');
 ?>
 <!DOCTYPE html>
 <html lang="fr">
@@ -71,6 +77,12 @@ $titre = $pharma ? 'Comptoir pharmacie' : 'Caisse';
                     <span class="ticket-file" id="file-courant" hidden></span>
                     <button class="btn-top" type="button" id="btn-file-appeler" title="Appeler le client suivant de la file"><i class="bi bi-megaphone" aria-hidden="true"></i><span class="d-none d-xl-inline">Suivant</span> <span class="badge text-bg-warning" id="file-nb">0</span> <span class="kbd">F11</span></button>
                 </span>
+            <?php endif; ?>
+            <?php if ($encaisser): ?>
+                <button class="btn-top" type="button" id="btn-a-encaisser" title="Paniers envoyés par les vendeurs"><i class="bi bi-inboxes" aria-hidden="true"></i><span class="d-none d-lg-inline">À encaisser</span> <span class="badge text-bg-warning" id="a-encaisser-nb">0</span> <span class="kbd">F12</span></button>
+            <?php endif; ?>
+            <?php if (peut('factures.situation')): ?>
+                <a class="btn-top" href="<?= e(url('factures/index.php?module=' . $module)) ?>"><i class="bi bi-receipt-cutoff" aria-hidden="true"></i><span class="d-none d-lg-inline">Factures</span></a>
             <?php endif; ?>
             <span class="dgi-etat" id="dgi-etat" title="État de la certification" role="status">DGI…</span>
             <button class="btn-top" type="button" id="btn-journee"><i class="bi bi-receipt" aria-hidden="true"></i><span class="d-none d-lg-inline">Ma journée</span> <span class="kbd">F10</span></button>
@@ -105,7 +117,7 @@ $titre = $pharma ? 'Comptoir pharmacie' : 'Caisse';
                     <span><span class="kbd">F4</span> quantité</span>
                     <?php if ($pharma): ?><span><span class="kbd">F6</span> patient / assurance</span><span><span class="kbd">F7</span> ordonnance</span><?php endif; ?>
                     <span><span class="kbd">F3</span> mettre en attente</span>
-                    <span><span class="kbd">F8</span> encaisser</span>
+                    <span><span class="kbd">F8</span> <?= $encaisser ? 'encaisser' : 'envoyer à la caisse' ?></span>
                 </div>
                 <div class="suggestions" id="suggestions" role="listbox" aria-label="Articles trouvés" hidden></div>
             </div>
@@ -140,7 +152,7 @@ $titre = $pharma ? 'Comptoir pharmacie' : 'Caisse';
                 <div class="grand"><span id="t-lib">À PAYER</span><output id="t-ttc">0</output></div>
             </div>
             <button class="btn btn-primary btn-encaisser" id="btn-encaisser" type="button" disabled>
-                <i class="bi bi-cash-coin" aria-hidden="true"></i> Encaisser <span class="kbd">F8</span>
+                <?php if ($encaisser): ?><i class="bi bi-cash-coin" aria-hidden="true"></i> Encaisser<?php else: ?><i class="bi bi-send" aria-hidden="true"></i> Envoyer à la caisse<?php endif; ?> <span class="kbd">F8</span>
             </button>
             <div class="actions-pos">
                 <button type="button" id="btn-qte" disabled><i class="bi bi-123" aria-hidden="true"></i>Quantité <span class="kbd">F4</span></button>
@@ -208,12 +220,13 @@ $titre = $pharma ? 'Comptoir pharmacie' : 'Caisse';
                 <div class="alert alert-info mb-0" id="pay-tp-seul" hidden><i class="bi bi-shield-check me-1" aria-hidden="true"></i>Prise en charge à 100 % : rien à encaisser auprès du patient. La facture sera certifiée avec un règlement « tiers payant ».</div>
 
                 <details class="mt-3" id="details-client">
-                    <summary class="form-label">Facture nominative (client professionnel)</summary>
+                    <summary class="form-label"><?= $pharma ? 'Client : <strong>' . e((string) param('pharma_client_defaut', 'Client 1')) . '</strong> — préciser le nom si le client le demande' : 'Facture nominative (client professionnel)' ?></summary>
                     <div class="row g-2 mt-1">
                         <div class="col-md-7"><label for="client-nom" class="form-label">Nom / raison sociale</label><input id="client-nom" class="form-control" maxlength="150"></div>
                         <div class="col-md-5"><label for="client-nif" class="form-label">NIF</label><input id="client-nif" class="form-control" maxlength="30"></div>
                     </div>
                 </details>
+                <div class="alert alert-warning mt-3 mb-0 py-2" id="pay-sans-ordo" hidden><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>Médicament sur ordonnance délivré <strong>sans ordonnance</strong> : la vente est autorisée et sera signalée au journal.</div>
                 <div class="alert alert-danger mt-3 mb-0" id="pay-erreur" role="alert" hidden></div>
             </div>
 
@@ -316,6 +329,71 @@ $titre = $pharma ? 'Comptoir pharmacie' : 'Caisse';
                 <div id="attente-liste"></div>
             </div>
         </div>
+    </div>
+</div>
+
+<!-- Modale « À encaisser » : paniers envoyés par les vendeurs (caissier) -->
+<div class="modal fade" id="m-caisse" tabindex="-1" aria-labelledby="m-caisse-titre" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="m-caisse-titre"><i class="bi bi-inboxes me-1" aria-hidden="true"></i>Paniers à encaisser</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fermer"></button>
+            </div>
+            <div class="modal-body">
+                <form class="d-flex gap-2 mb-3" id="f-bon">
+                    <label for="bon-num" class="visually-hidden">N° du bon</label>
+                    <input id="bon-num" class="form-control form-control-lg mono" inputmode="numeric" placeholder="N° du bon donné par le client" autocomplete="off">
+                    <button class="btn btn-primary btn-lg text-nowrap"><i class="bi bi-cash-coin me-1" aria-hidden="true"></i>Encaisser</button>
+                </form>
+                <div id="caisse-liste"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modale : panier envoyé à la caisse (vendeur) -->
+<div class="modal fade" id="m-envoye" tabindex="-1" aria-labelledby="m-envoye-titre" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-body etape">
+                <div class="icone ok"><i class="bi bi-send-check" aria-hidden="true"></i></div>
+                <h3 id="m-envoye-titre">Panier envoyé à la caisse</h3>
+                <div class="text-secondary">Bon n°</div>
+                <div class="rendu-final mono" id="envoye-num">—</div>
+                <p class="mb-0" id="envoye-info"></p>
+                <p class="text-secondary small mt-2 mb-0">Le client donne ce numéro à la caisse, paie et reçoit sa facture certifiée.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary btn-lg" id="btn-bon-imprimer"><i class="bi bi-printer me-1" aria-hidden="true"></i>Imprimer le bon <span class="kbd">P</span></button>
+                <button type="button" class="btn btn-primary btn-lg px-4" data-bs-dismiss="modal">Client suivant <span class="kbd">Entrée</span></button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modale : annuler une facture (facture d'avoir) -->
+<div class="modal fade" id="m-annul" tabindex="-1" aria-labelledby="m-annul-titre" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form class="modal-content" id="f-annul">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="m-annul-titre">Annuler la facture <span class="mono" id="annul-num"></span></h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fermer"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-secondary">Une <strong>facture d'avoir</strong> du même montant est émise et certifiée ; les articles reviennent en stock. Une facture certifiée n'est jamais supprimée.</p>
+                <label for="annul-motif" class="form-label">Motif *</label>
+                <select id="annul-motif-type" class="form-select mb-2" aria-label="Motif type">
+                    <option>Erreur de saisie</option><option>Retour de marchandise</option><option>Client a renoncé à l'achat</option><option>Erreur de prix ou de quantité</option><option value="">Autre…</option>
+                </select>
+                <input id="annul-motif" class="form-control" maxlength="255" placeholder="Précisez le motif" hidden>
+                <div class="alert alert-danger mt-3 mb-0" id="annul-erreur" role="alert" hidden></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary btn-lg" data-bs-dismiss="modal">Retour</button>
+                <button class="btn btn-danger btn-lg" id="btn-annul-ok"><i class="bi bi-arrow-counterclockwise me-1" aria-hidden="true"></i>Annuler la facture</button>
+            </div>
+        </form>
     </div>
 </div>
 

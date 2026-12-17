@@ -22,7 +22,8 @@ $logo = logo_url();
     <link rel="stylesheet" href="<?= e(url('assets/css/bootstrap.min.css')) ?>">
     <link rel="stylesheet" href="<?= e(url('assets/css/bootstrap-icons.css')) ?>">
     <link rel="stylesheet" href="<?= e(url('assets/css/app.css')) ?>?v=<?= e(APP_VERSION) ?>">
-    <style><?= theme_css() ?>
+    <?= theme_css() ?>
+    <style>
         #impression { display: none; }
         @media print {
             @page { size: 80mm auto; margin: 3mm; }
@@ -52,7 +53,8 @@ $logo = logo_url();
         <?php endforeach; ?>
     </div>
     <label class="borne-prio"><input type="checkbox" id="prio"> Prioritaire (urgence, femme enceinte, personne âgée ou handicapée)</label>
-    <p class="small mt-4" style="color: var(--c-dark-muted)">Borne : <?= e($u['prenom'] . ' ' . $u['nom']) ?> · <a class="link-light" href="<?= e(url(page_accueil($u['role']))) ?>">Quitter</a></p>
+    <p class="small mt-4" style="color: var(--c-dark-muted)">Borne : <?= e($u['prenom'] . ' ' . $u['nom']) ?> · <button type="button" class="btn btn-link link-light btn-sm p-0 align-baseline" id="plein-ecran">Plein écran</button> · <a class="link-light" href="<?= e(url(page_accueil($u['role']))) ?>">Quitter</a></p>
+    <?= signature_editeur('sombre') ?>
 </main>
 
 <div class="borne-retour" id="retour" role="dialog" aria-modal="true" aria-labelledby="r-code">
@@ -61,7 +63,7 @@ $logo = logo_url();
         <div class="code" id="r-code">—</div>
         <div class="fs-5 fw-semibold" id="r-service"></div>
         <div class="mt-2" id="r-devant"></div>
-        <div class="text-secondary mt-3">Le ticket s'imprime… Surveillez l'écran d'appel.</div>
+        <div class="text-secondary mt-3" id="r-info">Le ticket s'imprime… Surveillez l'écran d'appel.</div>
     </div>
 </div>
 
@@ -82,7 +84,7 @@ $logo = logo_url();
 (() => {
     const csrf = <?= json_encode(csrf_token()) ?>, api = <?= json_encode(url('file/api.php')) ?>;
     const retour = document.getElementById('retour');
-    let occupe = false;
+    let occupe = false, minuteur = null;
     document.querySelectorAll('[data-service]').forEach((b) => b.addEventListener('click', async () => {
         if (occupe) return;
         occupe = true;
@@ -91,6 +93,7 @@ $logo = logo_url();
                 headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
                 body: JSON.stringify({ service_id: +b.dataset.service, prioritaire: document.getElementById('prio').checked }) });
             const d = await r.json();
+            if (r.status === 401 || r.status === 419) { location.reload(); return; }   // session expirée : reconnexion puis retour à la borne
             if (!d.ok) throw new Error(d.message || 'Erreur');
             const t = d.ticket, devant = t.devant === 0 ? 'Vous êtes le prochain' : t.devant + ' personne(s) avant vous';
             document.getElementById('r-code').textContent = document.getElementById('i-code').textContent = t.code;
@@ -98,14 +101,33 @@ $logo = logo_url();
             document.getElementById('r-devant').textContent = document.getElementById('i-devant').textContent = devant;
             document.getElementById('i-prio').textContent = t.prioritaire ? '★ PRIORITAIRE ★' : '';
             document.getElementById('i-date').textContent = new Date().toLocaleString('fr-FR');
-            retour.classList.add('visible');
+            afficher(false);
             setTimeout(() => window.print(), 150);
-            setTimeout(() => { retour.classList.remove('visible'); document.getElementById('prio').checked = false; occupe = false; }, 5000);
+            minuteur = setTimeout(fermer, 5000);
         } catch (e) {
-            alert('Impossible d\'émettre le ticket : ' + e.message);
-            occupe = false;
+            // Pas d'alert() sur une borne : message à l'écran, effacé automatiquement
+            document.getElementById('r-code').textContent = '!';
+            document.getElementById('r-service').textContent = 'Ticket non émis';
+            document.getElementById('r-devant').textContent = e.message === 'Failed to fetch' ? 'Serveur injoignable' : e.message;
+            afficher(true);
+            minuteur = setTimeout(fermer, 4000);
         }
     }));
+    function afficher(erreur) {
+        document.getElementById('r-info').textContent = erreur ? 'Réessayez ou adressez-vous à l\'accueil.' : 'Le ticket s\'imprime… Surveillez l\'écran d\'appel.';
+        retour.classList.add('visible');
+    }
+    function fermer() {
+        clearTimeout(minuteur);
+        retour.classList.remove('visible'); document.getElementById('prio').checked = false; occupe = false;
+    }
+    retour.addEventListener('click', fermer);                 // toucher l'écran ferme le message
+    // Garde la session ouverte toute la journée (la borne reste allumée)
+    setInterval(async () => {
+        try { const r = await fetch(api + '?action=ecran', { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' });
+              if (r.status === 401) location.reload(); } catch { /* réseau : on réessaie plus tard */ }
+    }, 240000);
+    document.getElementById('plein-ecran').addEventListener('click', () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
 })();
 </script>
 </body>

@@ -6,7 +6,7 @@
 |---|---|
 | PHP | 8.2 (extensions `pdo_mysql`, `mbstring`, `curl`, `gd` facultatif) |
 | MySQL / MariaDB | MariaDB 10.4 (XAMPP) |
-| Serveur web | Apache 2.4 avec `AllowOverride All` (pour les `.htaccess`) |
+| Serveur web | Apache 2.4 avec `mod_rewrite` et `AllowOverride All` (`.htaccess` : adresses sans « .php », dossiers protégés). Sans `mod_rewrite`, ajouter `define('URL_PROPRES', false);` dans `config/local.php` |
 | Navigateur caisse | Chrome / Edge récent |
 | Douchette | Tout lecteur USB ou Bluetooth en **mode clavier (HID)** qui envoie « Entrée » après le code (réglage d'usine habituel) |
 | Imprimante | Imprimante thermique 80 mm installée sous Windows (ou n'importe quelle imprimante) |

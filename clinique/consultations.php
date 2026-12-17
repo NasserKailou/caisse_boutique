@@ -93,21 +93,26 @@ layout_debut('Consultations', 'clinique/consultations.php',
         <div class="row g-4">
             <div class="col-lg-7">
                 <h3 class="h6 fw-bold">1. Patient</h3>
-                <div data-recherche="patients" data-vide="Aucun patient trouvé : créez la fiche ci-dessous." id="r-patient">
-                    <label class="form-label" for="q-patient">Rechercher (nom, téléphone, n° de dossier ou d'assuré)</label>
-                    <input class="form-control form-control-lg" id="q-patient" type="search">
+                <div class="position-relative">
+                    <label class="form-label" for="np-tel">Téléphone du patient <span class="text-secondary small">— la liste s'affiche dès le 3<sup>e</sup> chiffre</span></label>
+                    <input class="form-control form-control-lg" id="np-tel" name="patient[telephone]" maxlength="30" inputmode="tel" autocomplete="off"
+                           role="combobox" aria-expanded="false" aria-controls="tel-liste" aria-autocomplete="list" autofocus>
+                    <div class="list-group position-absolute w-100 shadow-sm" id="tel-liste" role="listbox" style="z-index:20; max-height:320px; overflow:auto" hidden></div>
                 </div>
                 <div class="alert alert-info d-flex align-items-center gap-2 mt-2 mb-0 py-2" id="patient-choisi" hidden></div>
-                <details class="mt-2" id="nouveau-patient" <?= $ticket && $ticket['nom'] ? 'open' : '' ?>>
-                    <summary class="form-label">Nouveau patient</summary>
-                    <div class="row g-2 mt-1">
-                        <div class="col-md-4"><label class="form-label" for="np-nom">Nom *</label><input class="form-control" id="np-nom" name="patient[nom]" maxlength="100" value="<?= e($ticket['nom'] ?? '') ?>"></div>
-                        <div class="col-md-4"><label class="form-label" for="np-prenom">Prénom</label><input class="form-control" id="np-prenom" name="patient[prenom]" maxlength="100"></div>
-                        <div class="col-md-4"><label class="form-label" for="np-sexe">Sexe</label><select class="form-select" id="np-sexe" name="patient[sexe]"><option value="">—</option><option value="F">Féminin</option><option value="M">Masculin</option></select></div>
-                        <div class="col-md-4"><label class="form-label" for="np-dn">Date de naissance</label><input class="form-control" type="date" id="np-dn" name="patient[date_naissance]" max="<?= date('Y-m-d') ?>"></div>
-                        <div class="col-md-2"><label class="form-label" for="np-age">ou âge</label><input class="form-control" id="np-age" name="patient[age]" inputmode="numeric" maxlength="3"></div>
-                        <div class="col-md-6"><label class="form-label" for="np-tel">Téléphone</label><input class="form-control" id="np-tel" name="patient[telephone]" maxlength="30" inputmode="tel"></div>
-                        <div class="col-12"><label class="form-label" for="np-adr">Adresse / quartier</label><input class="form-control" id="np-adr" name="patient[adresse]" maxlength="255"></div>
+                <div class="row g-2 mt-1" id="fiche-patient">
+                    <div class="col-md-4"><label class="form-label" for="np-nom">Nom *</label><input class="form-control" id="np-nom" name="patient[nom]" maxlength="100" value="<?= e($ticket['nom'] ?? '') ?>"></div>
+                    <div class="col-md-4"><label class="form-label" for="np-prenom">Prénom</label><input class="form-control" id="np-prenom" name="patient[prenom]" maxlength="100"></div>
+                    <div class="col-md-4"><label class="form-label" for="np-sexe">Sexe</label><select class="form-select" id="np-sexe" name="patient[sexe]"><option value="">—</option><option value="F">Féminin</option><option value="M">Masculin</option></select></div>
+                    <div class="col-md-4"><label class="form-label" for="np-dn">Date de naissance</label><input class="form-control" type="date" id="np-dn" name="patient[date_naissance]" max="<?= date('Y-m-d') ?>"></div>
+                    <div class="col-md-2"><label class="form-label" for="np-age">ou âge</label><input class="form-control" id="np-age" name="patient[age]" inputmode="numeric" maxlength="3"></div>
+                    <div class="col-md-6"><label class="form-label" for="np-adr">Adresse / quartier</label><input class="form-control" id="np-adr" name="patient[adresse]" maxlength="255"></div>
+                </div>
+                <details class="mt-2" id="autre-recherche">
+                    <summary class="small text-secondary">Pas de téléphone ? Rechercher par nom, n° de dossier ou d'assuré</summary>
+                    <div data-recherche="patients" data-vide="Aucun patient trouvé : remplissez la fiche ci-dessus." id="recherche-patient" class="mt-2">
+                        <label class="form-label visually-hidden" for="q-patient">Rechercher un patient</label>
+                        <input class="form-control" id="q-patient" type="search" placeholder="Nom, n° de dossier ou d'assuré">
                     </div>
                 </details>
 
@@ -145,7 +150,7 @@ layout_debut('Consultations', 'clinique/consultations.php',
                     <div class="l"><span>Tarif</span><span id="r-tarif">0</span></div>
                     <div class="l"><span>Remise</span><span><input name="remise" id="remise" class="form-control form-control-sm d-inline-block text-end" style="width:110px" inputmode="numeric" value="0" aria-label="Remise"></span></div>
                     <div class="l" id="r-pec-z" hidden><span>Part assurance</span><span id="r-pec">0</span></div>
-                    <div class="g"><span>Part patient</span><output id="r-patient">0</output></div>
+                    <div class="g"><span>Part patient</span><output id="r-part-patient">0</output></div>
                 </div>
                 <?= champs_paiement('c') ?>
                 <button class="btn btn-primary btn-lg w-100 mt-3"><i class="bi bi-patch-check me-1" aria-hidden="true"></i>Encaisser et émettre le reçu certifié</button>
@@ -201,24 +206,94 @@ $js = <<<'JS'
     const f = document.getElementById('f-consult');
     if (!f) return;
     const fmt = window.fmtMontant;
-    const pid = document.getElementById('patient_id'), choisi = document.getElementById('patient-choisi'), nouveau = document.getElementById('nouveau-patient');
+    const pid = document.getElementById('patient_id'), choisi = document.getElementById('patient-choisi');
     const part = document.getElementById('partenaire_id'), taux = document.getElementById('taux');
-    document.getElementById('r-patient').addEventListener('choix', (e) => {
-        const p = e.detail;
+    const tel = document.getElementById('np-tel'), liste = document.getElementById('tel-liste');
+    const champ = (id) => document.getElementById(id);
+    const fiche = ['np-nom', 'np-prenom', 'np-sexe', 'np-dn', 'np-age', 'np-adr'];
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    // Sélection d'un patient : la fiche est complétée et verrouillée (le dossier existant fait foi)
+    function choisir(p) {
         pid.value = p.id;
-        choisi.hidden = false; nouveau.open = false; nouveau.hidden = true;
-        choisi.innerHTML = `<i class="bi bi-person-check-fill" aria-hidden="true"></i><strong></strong><span class="small"></span><button type="button" class="btn btn-sm btn-link ms-auto">Changer</button>`;
+        tel.value = p.telephone || tel.value;
+        champ('np-nom').value = p.nom_seul ?? p.nom ?? '';
+        champ('np-prenom').value = p.prenom || '';
+        champ('np-sexe').value = p.sexe || '';
+        champ('np-dn').value = p.date_naissance || '';
+        champ('np-age').value = p.date_naissance ? '' : (p.age ?? '');
+        champ('np-adr').value = p.adresse || '';
+        fiche.forEach((id) => { champ(id).readOnly = true; champ(id).classList.add('bg-body-secondary'); });
+        champ('np-sexe').disabled = true;
+        fermerListe();
+        choisi.hidden = false;
+        choisi.innerHTML = `<i class="bi bi-person-check-fill" aria-hidden="true"></i><strong></strong><span class="small"></span><button type="button" class="btn btn-sm btn-link ms-auto">Autre patient</button>`;
         choisi.querySelector('strong').textContent = p.nom;
         choisi.querySelector('.small').textContent = [p.numero, p.age != null ? p.age + ' ans' : '', p.telephone].filter(Boolean).join(' · ');
-        choisi.querySelector('button').onclick = () => { pid.value = ''; choisi.hidden = true; nouveau.hidden = false; document.getElementById('q-patient').focus(); };
+        choisi.querySelector('button').onclick = liberer;
         if (p.partenaire_id) {
             part.value = p.partenaire_id; part.dispatchEvent(new Event('change'));
             if (p.taux != null) taux.value = p.taux;
-            document.getElementById('nass').value = p.numero_assure || '';
-            document.getElementById('struct').value = p.structure || '';
+            champ('nass').value = p.numero_assure || '';
+            champ('struct').value = p.structure || '';
+        } else {
+            part.value = ''; taux.value = ''; champ('nass').value = ''; champ('struct').value = '';
         }
+        champ('autre-recherche').open = false;
         calc();
+        champ('medecin_id').focus();
+    }
+    function liberer() {
+        pid.value = ''; choisi.hidden = true;
+        fiche.forEach((id) => { champ(id).readOnly = false; champ(id).classList.remove('bg-body-secondary'); champ(id).value = ''; });
+        champ('np-sexe').disabled = false;
+        tel.value = ''; tel.focus();
+    }
+    // Recherche par téléphone dès le 3e chiffre
+    let minuteur = null, resultats = [], actif = -1, requete = 0;
+    function fermerListe() { liste.hidden = true; liste.innerHTML = ''; tel.setAttribute('aria-expanded', 'false'); actif = -1; }
+    function rendreListe() {
+        if (!resultats.length) {
+            liste.innerHTML = '<div class="list-group-item small text-secondary">Aucun patient avec ce numéro : remplissez la fiche pour un nouveau patient.</div>';
+        } else {
+            liste.innerHTML = resultats.map((p, i) => `<button type="button" role="option" class="list-group-item list-group-item-action d-flex gap-2 align-items-center${i === actif ? ' active' : ''}" data-i="${i}" aria-selected="${i === actif}">
+                <i class="bi bi-person" aria-hidden="true"></i>
+                <span class="flex-grow-1"><strong>${esc(p.nom)}</strong><br><small>${esc([p.numero, p.age != null ? p.age + ' ans' : '', p.sexe === 'F' ? 'F' : p.sexe === 'M' ? 'M' : ''].filter(Boolean).join(' · '))}</small></span>
+                <span class="mono">${esc(p.telephone)}</span>${p.partenaire ? `<span class="pastille pastille-info">${esc(p.partenaire)}</span>` : ''}</button>`).join('');
+        }
+        liste.hidden = false; tel.setAttribute('aria-expanded', 'true');
+    }
+    liste.addEventListener('mousedown', (e) => { const b = e.target.closest('[data-i]'); if (b) { e.preventDefault(); choisir(resultats[+b.dataset.i]); } });
+    tel.addEventListener('input', () => {
+        if (pid.value) { // le téléphone change : on revient à une saisie libre
+            pid.value = ''; choisi.hidden = true;
+            fiche.forEach((id) => { champ(id).readOnly = false; champ(id).classList.remove('bg-body-secondary'); });
+            champ('np-sexe').disabled = false;
+        }
+        clearTimeout(minuteur);
+        const chiffres = tel.value.replace(/\D/g, '');
+        if (chiffres.length < 3) { fermerListe(); return; }
+        minuteur = setTimeout(async () => {
+            const n = ++requete;
+            try {
+                const r = await fetch(window.CLINIQUE.api + '?action=patients_tel&q=' + encodeURIComponent(chiffres), { headers: { 'X-Requested-With': 'fetch' } });
+                const d = await r.json();
+                if (n !== requete) return; // réponse obsolète
+                resultats = d.resultats || []; actif = resultats.length ? 0 : -1;
+                rendreListe();
+            } catch (_) { fermerListe(); }
+        }, 200);
     });
+    tel.addEventListener('keydown', (e) => {
+        if (liste.hidden || !resultats.length) return;
+        if (e.key === 'ArrowDown') { e.preventDefault(); actif = (actif + 1) % resultats.length; rendreListe(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); actif = (actif - 1 + resultats.length) % resultats.length; rendreListe(); }
+        else if (e.key === 'Enter') { e.preventDefault(); if (actif >= 0) choisir(resultats[actif]); }
+        else if (e.key === 'Escape') { fermerListe(); }
+    });
+    tel.addEventListener('blur', () => setTimeout(fermerListe, 150));
+    // Recherche secondaire (nom, dossier, assuré) : même sélection
+    champ('recherche-patient').addEventListener('choix', (e) => choisir(e.detail));
     document.querySelectorAll('.tuile input').forEach((r) => r.addEventListener('change', () => {
         document.querySelectorAll('.tuile').forEach((t) => t.classList.toggle('actif', t.contains(r) && r.checked));
         calc();
@@ -234,13 +309,14 @@ $js = <<<'JS'
         document.getElementById('r-tarif').textContent = fmt(tarif);
         document.getElementById('r-pec-z').hidden = !pec;
         document.getElementById('r-pec').textContent = '− ' + fmt(pec);
-        document.getElementById('r-patient').textContent = fmt(net - pec);
+        document.getElementById('r-part-patient').textContent = fmt(net - pec);
     }
     ['change', 'input'].forEach((ev) => { part.addEventListener(ev, calc); taux.addEventListener(ev, calc); document.getElementById('remise').addEventListener(ev, calc); });
     f.addEventListener('submit', (e) => {
-        if (!pid.value && !document.getElementById('np-nom').value.trim()) {
-            e.preventDefault(); alert('Choisissez un patient existant ou renseignez le nom du nouveau patient.'); document.getElementById('q-patient').focus();
+        if (!pid.value && !champ('np-nom').value.trim()) {
+            e.preventDefault(); alert('Choisissez un patient dans la liste ou renseignez le nom du nouveau patient.'); (tel.value ? champ('np-nom') : tel).focus();
         }
+        champ('np-sexe').disabled = false; // pour que la valeur soit transmise
     });
     calc();
 })();

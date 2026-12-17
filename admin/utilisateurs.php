@@ -15,7 +15,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $nom    = mb_substr(trim((string) ($_POST['nom'] ?? '')), 0, 100);
     $prenom = mb_substr(trim((string) ($_POST['prenom'] ?? '')), 0, 100);
     $login  = mb_strtolower(trim((string) ($_POST['username'] ?? '')));
-    $role   = array_key_exists($_POST['role'] ?? '', ROLES) ? $_POST['role'] : 'vendeur';
+    $role   = array_key_exists($_POST['role'] ?? '', ROLES) ? $_POST['role'] : 'caissier';
     $guichet = mb_substr(trim((string) ($_POST['guichet'] ?? '')), 0, 30) ?: null;
     $mdp    = (string) ($_POST['password'] ?? '');
     $pin    = trim((string) ($_POST['pin'] ?? ''));
@@ -66,14 +66,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $edit = isset($_GET['edit']) ? (int) $_GET['edit'] : null;
-$f = ['id' => 0, 'nom' => '', 'prenom' => '', 'username' => '', 'role' => 'vendeur', 'guichet' => null, 'actif' => 1, 'pin' => null];
+$f = ['id' => 0, 'nom' => '', 'prenom' => '', 'username' => '', 'role' => 'caissier', 'guichet' => null, 'actif' => 1, 'pin' => null];
 if ($edit) {
     $st = $db->prepare('SELECT * FROM utilisateurs WHERE id = ?');
     $st->execute([$edit]);
     $f = $st->fetch() ?: $f;
 }
 $users = $db->query("SELECT u.*, (SELECT COUNT(*) FROM ventes v WHERE v.vendeur_id = u.id AND DATE(v.created_at) = CURDATE()) ventes_jour
-                     FROM utilisateurs u ORDER BY FIELD(u.role, 'admin', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), u.prenom")->fetchAll();
+                     FROM utilisateurs u ORDER BY FIELD(u.role, 'admin', 'caissier', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), u.prenom")->fetchAll();
 
 layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?edit=0"><i class="bi bi-person-plus me-1" aria-hidden="true"></i>Nouvel utilisateur</a>');
 ?>

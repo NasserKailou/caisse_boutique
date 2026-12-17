@@ -380,6 +380,15 @@ function enregistrer_vente(array $panier, array $paiement, array $client, int $v
     $db = getDB();
     $db->beginTransaction();
     try {
+        // Panier préparé par un vendeur (ou mis en attente) : verrouillé pour ne jamais être encaissé deux fois
+        $panierSrc = null;
+        if (!empty($opts['panier_id'])) {
+            $st = $db->prepare('SELECT * FROM paniers_attente WHERE id = :p FOR UPDATE');
+            $st->execute([':p' => (int) $opts['panier_id']]);
+            $panierSrc = $st->fetch() ?: null;
+            if ($panierSrc && $panierSrc['statut'] === 'repris') throw new VenteException('Ce panier a déjà été encaissé.');
+            if ($panierSrc && $panierSrc['statut'] === 'abandonne') throw new VenteException('Ce panier a été annulé.');
+        }
         $lignes = construire_lignes($panier, $module);
         $tot    = ventiler_taxes($lignes);
 
@@ -403,11 +412,20 @@ function enregistrer_vente(array $panier, array $paiement, array $client, int $v
             }
             $e['prescripteur']   = $opts['prescripteur'] ?? null;
             $e['ordonnance_ref'] = $opts['ordonnance_ref'] ?? null;
+            // Médicaments sur ordonnance délivrés sans ordonnance : par défaut la vente passe (le comptoir ne doit
+            // pas être bloqué) et l'écart est tracé au journal ; bloquant si l'administrateur l'a décidé.
             $sousOrdonnance = array_filter($lignes, fn($l) => !empty($l['_produit']['ordonnance_requise']));
+            $sansOrdonnance = null;
             if ($sousOrdonnance && texte_ou_null($e['prescripteur'], 150) === null
                 && texte_ou_null($e['ordonnance_ref'], 60) === null && empty($opts['ordonnance_id'])) {
-                $noms = implode(', ', array_map(fn($l) => $l['designation'], $sousOrdonnance));
-                throw new VenteException("Ordonnance obligatoire pour : $noms. Renseignez le prescripteur ou le n° d'ordonnance.");
+                $sansOrdonnance = implode(', ', array_map(fn($l) => $l['designation'], $sousOrdonnance));
+                if (param('pharma_ordonnance_bloquante', '0') === '1') {
+                    throw new VenteException("Ordonnance obligatoire pour : $sansOrdonnance. Renseignez le prescripteur ou le n° d'ordonnance.");
+                }
+            }
+            // Client par défaut (« Client 1 ») : le client ne donne son nom que s'il le demande
+            if (!$patientId && texte_ou_null($e['client_nom'], 150) === null) {
+                $e['client_nom'] = (string) param('pharma_client_defaut', 'Client 1') ?: 'Client 1';
             }
         }
 
@@ -416,6 +434,7 @@ function enregistrer_vente(array $panier, array $paiement, array $client, int $v
 
         $produits = array_column($lignes, '_produit');
         $f = creer_facture($e, array_map(fn($l) => array_diff_key($l, ['_produit' => 1]), $lignes), $vendeurId);
+        if (!empty($sansOrdonnance)) audit('vente_sans_ordonnance', "{$f['numero']} : $sansOrdonnance");
 
         // Sorties de stock : lots FEFO (pharmacie) ou mouvement simple
         foreach ($lignes as $i => $l) {
@@ -437,8 +456,13 @@ function enregistrer_vente(array $panier, array $paiement, array $client, int $v
             $db->prepare("UPDATE files_tickets SET vente_id = :v, statut = 'termine', termine_at = NOW() WHERE id = :t")
                ->execute([':v' => $f['id'], ':t' => (int) $opts['ticket_id']]);
         }
-        if (!empty($opts['panier_id'])) {
-            $db->prepare("UPDATE paniers_attente SET statut = 'repris' WHERE id = :p")->execute([':p' => (int) $opts['panier_id']]);
+        if ($panierSrc) {
+            $db->prepare("UPDATE paniers_attente SET statut = 'repris', vente_id = :v, repris_par = :u WHERE id = :p")
+               ->execute([':v' => $f['id'], ':u' => $vendeurId, ':p' => (int) $panierSrc['id']]);
+            // Vente préparée par un vendeur : on garde son nom (hors empreinte fiscale, simple information)
+            if ($panierSrc['destination'] === 'caisse' && (int) $panierSrc['cree_par'] !== $vendeurId) {
+                $db->prepare('UPDATE ventes SET prepare_par = :p WHERE id = :id')->execute([':p' => (int) $panierSrc['cree_par'], ':id' => $f['id']]);
+            }
         }
         $db->commit();
         return $f['id'];
@@ -477,7 +501,7 @@ function marquer_ordonnance_dispensee(int $ordonnanceId, int $venteId, array $li
 function charger_vente(int $id): ?array
 {
     $db = getDB();
-    $st = $db->prepare("SELECT v.*, CONCAT(u.prenom, ' ', u.nom) AS vendeur,
+    $st = $db->prepare("SELECT v.*, CONCAT(u.prenom, ' ', u.nom) AS vendeur, CONCAT(pp.prenom, ' ', pp.nom) AS prepare_par_nom,
                                o.numero AS numero_origine, o.dgi_code AS dgi_code_origine, o.dgi_nim AS dgi_nim_origine,
                                o.dgi_cpt_type AS dgi_cpt_type_origine, o.dgi_cpt_total AS dgi_cpt_total_origine,
                                o.certif_canal AS canal_origine, o.statut_dgi AS statut_dgi_origine,
@@ -486,6 +510,7 @@ function charger_vente(int $id): ?array
                                p.telephone AS patient_tel, p.adresse AS patient_adresse, pa.nom AS partenaire_nom
                         FROM ventes v
                         JOIN utilisateurs u ON u.id = v.vendeur_id
+                        LEFT JOIN utilisateurs pp ON pp.id = v.prepare_par
                         LEFT JOIN ventes o ON o.id = v.vente_origine_id
                         LEFT JOIN ventes a ON a.id = v.avoir_id
                         LEFT JOIN patients p ON p.id = v.patient_id

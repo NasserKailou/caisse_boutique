@@ -44,6 +44,7 @@ function layout_debut(string $titre, string $actif, string $actions = ''): void
             <?php endforeach; ?>
         <?php endforeach; ?>
         <div class="nav-bas">
+            <?= signature_editeur('sombre') ?>
             <form method="post" action="<?= e(url('auth/logout.php')) ?>" class="m-0">
                 <?= csrf_field() ?>
                 <button class="nav-item btn btn-link text-start w-100 border-0" style="color:var(--c-dark-ink);text-decoration:none">

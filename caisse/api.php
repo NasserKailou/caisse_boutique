@@ -11,8 +11,11 @@
  *   GET  ?action=patients&q=…           → recherche de patients
  *   POST ?action=patient_creer          → création rapide d'un patient
  *   GET  ?action=ordonnance&numero=…    → ordonnance de la clinique à dispenser
- *   GET  ?action=attente_liste          → paniers mis en attente
- *   POST ?action=attente_mettre|attente_reprendre|attente_abandonner
+ *   GET  ?action=attente_liste          → paniers mis en attente + paniers envoyés à la caisse par le vendeur connecté
+ *   POST ?action=attente_mettre {destination: attente|caisse}  → met de côté, ou ENVOIE À LA CAISSE (vendeur)
+ *   GET  ?action=caisse_liste           → paniers des vendeurs à encaisser (caissier)
+ *   POST ?action=attente_reprendre|attente_liberer|attente_abandonner
+ *   POST ?action=annuler {id, motif}    → annule une facture : facture d'avoir certifiée
  *   GET  ?action=file_etat · POST ?action=file_appeler|file_rappeler|file_absent
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
@@ -45,6 +48,9 @@ try {
 
         case 'vendre':
             if (!$post) break;
+            if (!peut('caisse.encaisser')) {
+                json_reponse(['ok' => false, 'message' => 'Votre profil prépare les ventes : envoyez le panier à la caisse (F8).'], 403);
+            }
             $d    = corps_json();
             $opts = ['module' => $module];
             if ($module === 'pharmacie') {
@@ -75,15 +81,18 @@ try {
 
         case 'journee':
             $db = getDB();
-            $st = $db->prepare("SELECT mode_paiement, COUNT(*) nb, COALESCE(SUM(part_patient), 0) total, COALESCE(SUM(part_assureur), 0) assureur
-                                FROM ventes WHERE vendeur_id = :u AND module = :m AND type = 'FV' AND avoir_id IS NULL
-                                AND DATE(created_at) = CURDATE() GROUP BY mode_paiement");
+            // Encaissé net : factures moins avoirs émis par ce caissier aujourd'hui
+            $st = $db->prepare("SELECT mode_paiement, SUM(type = 'FV') nb,
+                                       COALESCE(SUM(CASE WHEN type = 'FA' THEN -part_patient ELSE part_patient END), 0) total,
+                                       COALESCE(SUM(CASE WHEN type = 'FA' THEN -part_assureur ELSE part_assureur END), 0) assureur
+                                FROM ventes WHERE vendeur_id = :u AND module = :m AND DATE(created_at) = CURDATE() GROUP BY mode_paiement");
             $st->execute([':u' => $u['id'], ':m' => $module]);
             $modes = $st->fetchAll();
-            $st = $db->prepare("SELECT id, numero, type, total_ttc, part_patient, part_assureur, mode_paiement, statut_dgi, avoir_id, created_at
-                                FROM ventes WHERE vendeur_id = :u AND module = :m AND DATE(created_at) = CURDATE() ORDER BY id DESC LIMIT 50");
+            $st = $db->prepare("SELECT v.id, v.numero, v.type, v.total_ttc, v.part_patient, v.part_assureur, v.mode_paiement, v.statut_dgi, v.avoir_id, v.created_at,
+                                       v.client_nom, (SELECT COUNT(*) FROM ventes x WHERE x.vente_origine_id = v.id) AS nb_avoirs
+                                FROM ventes v WHERE v.vendeur_id = :u AND v.module = :m AND DATE(v.created_at) = CURDATE() ORDER BY v.id DESC LIMIT 50");
             $st->execute([':u' => $u['id'], ':m' => $module]);
-            json_reponse(['ok' => true, 'modes' => $modes, 'ventes' => $st->fetchAll()]);
+            json_reponse(['ok' => true, 'modes' => $modes, 'ventes' => $st->fetchAll(), 'annuler' => peut('ventes.annuler')]);
 
         case 'dgi':
             $s = certif_statut();
@@ -136,8 +145,25 @@ try {
         // ---------------- Paniers en attente (client parti chercher de l'argent…) ----------------
         case 'attente_liste':
             $st = getDB()->prepare("SELECT a.id, a.libelle, a.created_at, a.ticket_id, CONCAT(u.prenom, ' ', u.nom) AS par FROM paniers_attente a
-                                    LEFT JOIN utilisateurs u ON u.id = a.cree_par WHERE a.module = :m AND a.statut = 'attente' ORDER BY a.id DESC LIMIT 30");
+                                    LEFT JOIN utilisateurs u ON u.id = a.cree_par WHERE a.module = :m AND a.destination = 'attente' AND a.statut = 'attente'
+                                    ORDER BY a.id DESC LIMIT 30");
             $st->execute([':m' => $module]);
+            $paniers = $st->fetchAll();
+            // Paniers que j'ai envoyés à la caisse aujourd'hui, avec leur état
+            $st = getDB()->prepare("SELECT a.id, a.numero, a.client, a.total, a.statut, a.created_at, v.numero AS facture FROM paniers_attente a
+                                    LEFT JOIN ventes v ON v.id = a.vente_id
+                                    WHERE a.module = :m AND a.destination = 'caisse' AND a.cree_par = :u AND DATE(a.created_at) = CURDATE() ORDER BY a.id DESC LIMIT 50");
+            $st->execute([':m' => $module, ':u' => $u['id']]);
+            json_reponse(['ok' => true, 'paniers' => $paniers, 'envoyes' => $st->fetchAll()]);
+
+        case 'caisse_liste':
+            if (!peut('caisse.encaisser')) json_reponse(['ok' => true, 'paniers' => []]);
+            $st = getDB()->prepare("SELECT a.id, a.numero, a.client, a.total, a.statut, a.created_at, a.repris_par = :moi AS a_moi,
+                                           CONCAT(u.prenom, ' ', u.nom) AS vendeur, CONCAT(r.prenom, ' ', r.nom) AS caissier
+                                    FROM paniers_attente a LEFT JOIN utilisateurs u ON u.id = a.cree_par LEFT JOIN utilisateurs r ON r.id = a.repris_par
+                                    WHERE a.module = :m AND a.destination = 'caisse' AND a.statut IN ('attente', 'encours')
+                                      AND a.created_at > NOW() - INTERVAL 2 DAY ORDER BY a.id LIMIT 60");
+            $st->execute([':m' => $module, ':moi' => $u['id']]);
             json_reponse(['ok' => true, 'paniers' => $st->fetchAll()]);
 
         case 'attente_mettre':
@@ -146,24 +172,61 @@ try {
             $contenu = json_encode($d['contenu'] ?? [], JSON_UNESCAPED_UNICODE);
             if (strlen($contenu) > 200000 || empty($d['contenu']['lignes'])) throw new VenteException('Panier vide ou trop volumineux.');
             $lib = texte_ou_null($d['libelle'] ?? null, 150) ?? ('Panier de ' . date('H:i'));
-            getDB()->prepare('INSERT INTO paniers_attente (module, libelle, contenu, ticket_id, cree_par) VALUES (:m, :l, :c, :t, :u)')
-                   ->execute([':m' => $module, ':l' => $lib, ':c' => $contenu, ':t' => (int) ($d['ticket_id'] ?? 0) ?: null, ':u' => $u['id']]);
-            json_reponse(['ok' => true]);
+            if (($d['destination'] ?? '') !== 'caisse') {
+                getDB()->prepare('INSERT INTO paniers_attente (module, libelle, contenu, ticket_id, cree_par) VALUES (:m, :l, :c, :t, :u)')
+                       ->execute([':m' => $module, ':l' => $lib, ':c' => $contenu, ':t' => (int) ($d['ticket_id'] ?? 0) ?: null, ':u' => $u['id']]);
+                json_reponse(['ok' => true]);
+            }
+            json_reponse(['ok' => true, 'bon' => envoyer_a_la_caisse($module, $d, $contenu, $lib, $u['id'])]);
 
         case 'attente_reprendre':
             if (!$post) break;
             $id = (int) (corps_json()['id'] ?? 0);
-            $st = getDB()->prepare("SELECT * FROM paniers_attente WHERE id = :id AND module = :m AND statut = 'attente'");
+            $db = getDB();
+            $st = $db->prepare('SELECT * FROM paniers_attente WHERE id = :id AND module = :m');
             $st->execute([':id' => $id, ':m' => $module]);
             $p = $st->fetch();
-            if (!$p) json_reponse(['ok' => false, 'message' => 'Panier introuvable ou déjà repris.'], 404);
-            json_reponse(['ok' => true, 'panier' => ['id' => (int) $p['id'], 'contenu' => json_decode($p['contenu'], true)]]);
+            if (!$p || !in_array($p['statut'], ['attente', 'encours'], true)) json_reponse(['ok' => false, 'message' => 'Panier introuvable ou déjà encaissé.'], 404);
+            if ($p['destination'] === 'caisse') {
+                if (!peut('caisse.encaisser')) json_reponse(['ok' => false, 'message' => 'Seule la caisse peut encaisser ce panier.'], 403);
+                // Prise en charge exclusive : deux caissiers ne peuvent pas encaisser le même panier
+                $up = $db->prepare("UPDATE paniers_attente SET statut = 'encours', repris_par = :u
+                                     WHERE id = :id AND (statut = 'attente' OR (statut = 'encours' AND repris_par = :u2))");
+                $up->execute([':u' => $u['id'], ':u2' => $u['id'], ':id' => $id]);
+                if (!$up->rowCount()) json_reponse(['ok' => false, 'message' => 'Ce panier est déjà pris en charge par une autre caisse.'], 409);
+            } elseif ($p['statut'] !== 'attente') {
+                json_reponse(['ok' => false, 'message' => 'Panier déjà repris.'], 404);
+            }
+            json_reponse(['ok' => true, 'panier' => ['id' => (int) $p['id'], 'numero' => $p['numero'] ? (int) $p['numero'] : null,
+                                                    'destination' => $p['destination'], 'contenu' => json_decode($p['contenu'], true)]]);
+
+        case 'attente_liberer':           // le caissier rend un panier à la file « à encaisser » sans l'encaisser
+            if (!$post) break;
+            getDB()->prepare("UPDATE paniers_attente SET statut = 'attente', repris_par = NULL WHERE id = :id AND module = :m AND statut = 'encours' AND repris_par = :u")
+                   ->execute([':id' => (int) (corps_json()['id'] ?? 0), ':m' => $module, ':u' => $u['id']]);
+            json_reponse(['ok' => true]);
 
         case 'attente_abandonner':
             if (!$post) break;
-            getDB()->prepare("UPDATE paniers_attente SET statut = 'abandonne' WHERE id = :id AND module = :m AND statut = 'attente'")
-                   ->execute([':id' => (int) (corps_json()['id'] ?? 0), ':m' => $module]);
+            // un panier envoyé à la caisse ne peut être annulé que par la caisse ou par le vendeur qui l'a créé (tant qu'il n'est pas pris)
+            $st = getDB()->prepare("UPDATE paniers_attente SET statut = 'abandonne' WHERE id = :id AND module = :m
+                                     AND (statut = 'attente' OR (statut = 'encours' AND repris_par = :u))
+                                     AND (destination = 'attente' OR cree_par = :u2 OR :caisse = 1)");
+            $st->execute([':id' => (int) (corps_json()['id'] ?? 0), ':m' => $module, ':u' => $u['id'], ':u2' => $u['id'], ':caisse' => peut('caisse.encaisser') ? 1 : 0]);
+            if (!$st->rowCount()) json_reponse(['ok' => false, 'message' => 'Panier introuvable, déjà encaissé ou pris en charge.'], 409);
             json_reponse(['ok' => true]);
+
+        // ---------------- Annulation d'une facture : facture d'avoir certifiée ----------------
+        case 'annuler':
+            if (!$post) break;
+            if (!peut('ventes.annuler')) json_reponse(['ok' => false, 'message' => 'Annulation réservée à l\'administrateur.'], 403);
+            $d = corps_json();
+            $motif = texte_ou_null($d['motif'] ?? null, 255);
+            if ($motif === null || mb_strlen($motif) < 3) throw new VenteException('Indiquez le motif de l\'annulation.');
+            $v = charger_vente((int) ($d['id'] ?? 0));
+            if (!$v || $v['type'] !== 'FV' || $v['module'] !== $module) json_reponse(['ok' => false, 'message' => 'Facture introuvable.'], 404);
+            $avoirId = creer_avoir((int) $v['id'], $motif, $u['id']);
+            json_reponse(['ok' => true, 'vente' => resume_vente(charger_vente($avoirId))]);
 
         // ---------------- File d'attente du comptoir ----------------
         case 'file_etat':
@@ -195,6 +258,38 @@ try {
 } catch (Throwable $t) {
     error_log('caisse/api: ' . $t->getMessage());
     json_reponse(['ok' => false, 'message' => 'Erreur interne. Réessayez ou prévenez l\'administrateur.'], 500);
+}
+
+/**
+ * Un vendeur envoie son panier à la caisse : contrôle des articles et du stock, total indicatif,
+ * numéro de bon du jour (annoncé au client, qui le donne à la caisse).
+ */
+function envoyer_a_la_caisse(string $module, array $d, string $contenu, string $lib, int $userId): array
+{
+    $c = (array) ($d['contenu'] ?? []);
+    $panier = array_map(fn($l) => ['id' => (int) ($l['id'] ?? 0), 'quantite' => (float) ($l['quantite'] ?? 0)], (array) ($c['lignes'] ?? []));
+    $db = getDB();
+    $db->beginTransaction();
+    try {
+        $tot = ventiler_taxes(construire_lignes($panier, $module));      // refuse un article inconnu ou en rupture
+        $ph = (array) ($c['pharma'] ?? []);
+        $pec = !empty($ph['partenaire_id']) ? round($tot['ttc'] * (float) ($ph['taux'] ?? 0) / 100) : 0;
+        $client = texte_ou_null($ph['patient'] ?? null, 150) ?? texte_ou_null($d['libelle'] ?? null, 150);
+        $st = $db->prepare("SELECT COALESCE(MAX(numero), 0) + 1 FROM paniers_attente
+                            WHERE destination = 'caisse' AND module = :m AND DATE(created_at) = CURDATE() FOR UPDATE");
+        $st->execute([':m' => $module]);
+        $numero = (int) $st->fetchColumn();
+        $db->prepare("INSERT INTO paniers_attente (module, libelle, contenu, destination, numero, client, total, ticket_id, cree_par)
+                      VALUES (:m, :l, :c, 'caisse', :n, :cl, :t, :tk, :u)")
+           ->execute([':m' => $module, ':l' => $lib, ':c' => $contenu, ':n' => $numero, ':cl' => $client, ':t' => $tot['ttc'] - $pec,
+                      ':tk' => (int) ($d['ticket_id'] ?? 0) ?: null, ':u' => $userId]);
+        $id = (int) $db->lastInsertId();
+        $db->commit();
+    } catch (Throwable $t) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $t;
+    }
+    return ['id' => $id, 'numero' => $numero, 'total' => $tot['ttc'] - $pec, 'client' => $client];
 }
 
 function exiger_pharmacie(string $module): void

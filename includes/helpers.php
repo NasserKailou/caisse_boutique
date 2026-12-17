@@ -11,9 +11,21 @@ function e(mixed $v): string
 }
 
 /** URL absolue (depuis la racine web) d'un chemin de l'application. */
+/**
+ * Adresse d'une page de l'application, sans « .php » (cf. .htaccess) :
+ *   url('caisse/ticket.php?id=3') → /caisse_boutique/caisse/ticket?id=3
+ *   url('factures/index.php')     → /caisse_boutique/factures/
+ * Un « .php » suivi de « / » (PATH_INFO, ex. dgi_simulateur/api.php/status) est conservé.
+ * URL_PROPRES = false (config) rétablit les adresses en .php si le serveur n'a pas mod_rewrite.
+ */
 function url(string $chemin = ''): string
 {
-    return BASE_URL . '/' . ltrim($chemin, '/');
+    $chemin = ltrim($chemin, '/');
+    if (!defined('URL_PROPRES') || URL_PROPRES) {
+        $chemin = preg_replace('~(^|/)index\.php(?=$|[?#])~', '$1', $chemin);
+        $chemin = preg_replace('~\.php(?=$|[?#])~', '', $chemin);
+    }
+    return BASE_URL . '/' . $chemin;
 }
 
 function rediriger(string $chemin): never
@@ -237,6 +249,17 @@ function melanger(array $c, array $avec, float $t): array
  * Variables CSS de la couleur de marque. La couleur est assombrie si besoin
  * pour garantir un contraste ≥ 4,5:1 avec le texte blanc (WCAG AA).
  */
+/**
+ * Signature du logiciel : « kobi-Soft — une solution Kobi MultiServices » avec le logo de l'éditeur.
+ * $variante : 'clair' (fond clair) ou 'sombre' (logo posé sur une pastille blanche).
+ */
+function signature_editeur(string $variante = 'clair'): string
+{
+    return '<div class="signature-editeur ' . ($variante === 'sombre' ? 'sombre' : '') . '">'
+         . '<img src="' . e(url(APP_LOGO_EDITEUR)) . '" alt="' . e(APP_EDITEUR) . '" width="64" height="40">'
+         . '<span><strong>' . e(APP_NOM) . '</strong> v' . e(APP_VERSION) . '<br>une solution ' . e(APP_EDITEUR) . '</span></div>';
+}
+
 function theme_css(): string
 {
     $hex = (string) param('couleur_principale', '#047857');

@@ -19,7 +19,8 @@ $logo = logo_url();
     <title>Écran d'appel — <?= e(param('boutique_nom')) ?></title>
     <link rel="stylesheet" href="<?= e(url('assets/css/bootstrap.min.css')) ?>">
     <link rel="stylesheet" href="<?= e(url('assets/css/app.css')) ?>?v=<?= e(APP_VERSION) ?>">
-    <style><?= theme_css() ?>
+    <?= theme_css() ?>
+    <style>
         .son { position: fixed; bottom: 16px; right: 16px; z-index: 5; }
     </style>
 </head>
@@ -41,6 +42,7 @@ $logo = logo_url();
         <div id="appels" class="d-flex flex-column gap-2"></div>
         <h2 class="mt-4">En attente</h2>
         <div class="ecran-attente" id="attente"></div>
+        <div class="mt-auto pt-4"><?= signature_editeur('sombre') ?></div>
     </section>
 </main>
 <button type="button" class="btn btn-warning son" id="son">🔊 Activer les annonces sonores</button>

@@ -65,6 +65,7 @@ function exiger_role(string ...$roles): array
     $u = utilisateur();
     if (!$u) {
         if (requete_json()) json_reponse(['ok' => false, 'message' => 'Non connecté.'], 401);
+        memoriser_retour();
         rediriger('auth/login.php');
     }
     if ($u['role'] !== 'admin' && !in_array($u['role'], $roles, true)) {
@@ -72,6 +73,28 @@ function exiger_role(string ...$roles): array
         rediriger(page_accueil($u['role']));
     }
     return $u;
+}
+
+/** Retient la page demandée (GET) pour y revenir après la connexion (ex. borne, écran d'appel). */
+function memoriser_retour(): void
+{
+    $uri = (string) ($_SERVER['REQUEST_URI'] ?? '');
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && $uri !== '' && !str_contains($uri, '/auth/')) {
+        $_SESSION['apres_login'] = $uri;
+    }
+}
+
+/** Après connexion : page mémorisée (même application) sinon page d'accueil du rôle. */
+function rediriger_apres_login(string $role): never
+{
+    $retour = (string) ($_SESSION['apres_login'] ?? '');
+    unset($_SESSION['apres_login']);
+    $base = rtrim(BASE_URL, '/') . '/';
+    if ($retour !== '' && str_starts_with($retour, $base) && !str_contains($retour, '//')) {
+        header('Location: ' . $retour);
+        exit;
+    }
+    rediriger(page_accueil($role));
 }
 
 function connecter(array $user): void

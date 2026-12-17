@@ -1,5 +1,5 @@
 /* =====================================================================
-   Caisse Alimentation — logique de l'écran vendeur
+   kobi-Soft — logique de l'écran de caisse
    - Douchette USB/Bluetooth : elle « tape » le code puis Entrée → ajout.
    - Recherche par nom (≥ 2 lettres), touches rapides, codes balance (poids).
    - Le serveur recalcule tout (prix, taxes) : les montants affichés ici
@@ -28,6 +28,8 @@
     let pharma = pharmaVide();
     let ticketFile = null;    // {id, code}
     let panierId = null;
+    let panierDest = null;    // 'attente' (mis de côté) ou 'caisse' (envoyé par un vendeur)
+    let dernierBon = null;    // dernier bon envoyé à la caisse (vendeur)
 
     const scan = $('#scan');
     const modales = {
@@ -36,6 +38,9 @@
         confirm:  new bootstrap.Modal('#m-confirm'),
         journee:  new bootstrap.Modal('#m-journee'),
         attente:  new bootstrap.Modal('#m-attente'),
+        caisse:   C.encaisser ? new bootstrap.Modal('#m-caisse') : null,
+        envoye:   new bootstrap.Modal('#m-envoye'),
+        annul:    new bootstrap.Modal('#m-annul'),
         patient:  PHARMA ? new bootstrap.Modal('#m-patient') : null,
         ordo:     PHARMA ? new bootstrap.Modal('#m-ordo') : null,
     };
@@ -91,7 +96,7 @@
     //  Ticket
     // ------------------------------------------------------------------
     function sauvegarder() {
-        try { localStorage.setItem(CLE_STOCKAGE, JSON.stringify({ lignes, pharma, ticketFile, panierId })); } catch { /* quota */ }
+        try { localStorage.setItem(CLE_STOCKAGE, JSON.stringify({ lignes, pharma, ticketFile, panierId, panierDest })); } catch { /* quota */ }
     }
 
     function ajouter(p, quantite = null) {
@@ -140,7 +145,12 @@
 
     function vider() {
         lignes = []; sel = -1; multiplicateur = null; majMultiplicateur();
-        pharma = pharmaVide(); panierId = null;
+        pharma = pharmaVide();
+        if (panierId && panierDest === 'caisse') {
+            // panier d'un vendeur abandonné à l'écran : il retourne dans la liste « À encaisser » (sans effet s'il vient d'être payé)
+            api('attente_liberer', { body: { id: panierId } }).then(majCaisse).catch(() => {});
+        }
+        panierId = null; panierDest = null;
         rendre();
     }
 
@@ -162,6 +172,8 @@
         return { nb, ht, tva: ttc - ht, ttc, pec, patient: ttc - pec };
     }
 
+    const sansOrdonnance = () => PHARMA && lignes.some((l) => l.ordonnance) && !pharma.prescripteur && !pharma.ordonnance_ref && !pharma.ordonnance_id;
+
     /** Bandeau patient / assurance / prescription (pharmacie). */
     function rendrePatient() {
         if (!PHARMA) return;
@@ -170,11 +182,13 @@
         if (pharma.patient) morceaux.push(`<i class="bi bi-person-vcard" aria-hidden="true"></i><strong>${esc(pharma.patient)}</strong>`);
         if (pharma.partenaire_id) morceaux.push(`<span class="tp">${esc(pharma.partenaire)} · ${esc(String(pharma.taux).replace('.', ','))} %</span>`);
         if (pharma.prescripteur || pharma.ordonnance_ref) morceaux.push(`<span class="ord"><i class="bi bi-file-medical" aria-hidden="true"></i> ${esc([pharma.ordonnance_ref, pharma.prescripteur].filter(Boolean).join(' · '))}</span>`);
-        const manque = lignes.some((l) => l.ordonnance) && !pharma.prescripteur && !pharma.ordonnance_ref && !pharma.ordonnance_id;
-        if (manque) morceaux.push('<span class="text-danger fw-bold"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Ordonnance requise (F6)</span>');
+        const manque = sansOrdonnance();
+        if (manque) morceaux.push(C.ordoBloquante
+            ? '<span class="text-danger fw-bold"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Ordonnance requise (F6)</span>'
+            : '<span class="text-warning-emphasis fw-semibold"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Sans ordonnance — vente autorisée (prescripteur facultatif : F6)</span>');
         box.innerHTML = morceaux.length
             ? morceaux.join('') + '<button type="button" class="btn btn-sm btn-link ms-auto" data-act="patient">Modifier <span class="kbd">F6</span></button>'
-            : '<span class="vide-p"><i class="bi bi-person" aria-hidden="true"></i> Vente comptoir sans patient — <button type="button" class="btn btn-sm btn-link p-0 align-baseline" data-act="patient">ajouter patient / assurance (F6)</button></span>';
+            : `<span class="vide-p"><i class="bi bi-person" aria-hidden="true"></i> Client : <strong>${esc(C.clientDefaut || 'Client 1')}</strong> — <button type="button" class="btn btn-sm btn-link p-0 align-baseline" data-act="patient">patient / assurance (F6)</button></span>`;
     }
 
     function rendre(nouveau = -1) {
@@ -203,7 +217,7 @@
         $('#t-pec').textContent = '− ' + money(t.pec);
         $('#t-pec-lib').textContent = 'Part ' + (pharma.partenaire || 'assurance');
         $('#t-lib').textContent = t.pec ? 'PART PATIENT' : 'À PAYER';
-        $('#lib-attente').textContent = lignes.length ? 'Mettre en attente' : 'Paniers en attente';
+        $('#lib-attente').textContent = lignes.length ? 'Mettre en attente' : (C.encaisser ? 'Paniers en attente' : 'Mes paniers');
         rendrePatient();
         const vide = lignes.length === 0;
         $('#btn-encaisser').disabled = vide;
@@ -436,7 +450,9 @@
     function ouvrirPaiement() {
         if (!lignes.length || modaleOuverte()) return;
         fermerSuggestions();
-        if (PHARMA && lignes.some((l) => l.ordonnance) && !pharma.prescripteur && !pharma.ordonnance_ref && !pharma.ordonnance_id) {
+        if (!C.encaisser) { envoyerCaisse(); return; }          // vendeur : le panier part à la caisse
+        $('#pay-sans-ordo').hidden = !sansOrdonnance() || C.ordoBloquante;
+        if (sansOrdonnance() && C.ordoBloquante) {
             son('ko');
             flash('ko', 'Produit sur ordonnance : renseignez le prescripteur ou le n° d\'ordonnance (F6) avant d\'encaisser.');
             ouvrirPatient();
@@ -585,6 +601,7 @@
 
     async function ouvrirJournee() {
         if (modaleOuverte()) return;
+        if (!C.encaisser) { ouvrirAttente(); return; }        // vendeur : ses paniers envoyés à la caisse
         modales.journee.show();
         const corps = $('#journee-corps');
         const r = await api('journee');
@@ -601,19 +618,22 @@
                 <thead><tr><th>Heure</th><th>Facture</th><th>Paiement</th><th class="num">Montant</th><th>DGI</th><th></th></tr></thead>
                 <tbody>${r.ventes.map((v) => `<tr>
                     <td class="num">${esc(v.created_at.slice(11, 16))}</td>
-                    <td class="mono">${esc(v.numero)}${v.avoir_id ? ' <span class="pastille pastille-neutre">Annulée</span>' : ''}</td>
+                    <td class="mono">${esc(v.numero)}${v.avoir_id ? ' <span class="pastille pastille-neutre">Annulée</span>' : (+v.nb_avoirs ? ' <span class="pastille pastille-neutre">Avoir partiel</span>' : '')}${v.type === 'FA' ? ' <span class="pastille pastille-info">Avoir</span>' : ''}</td>
                     <td>${esc(MODES[v.mode_paiement])}</td>
                     <td class="num fw-bold">${v.type === 'FA' ? '−' : ''}${fmt(v.total_ttc)}</td>
                     <td>${PASTILLES[v.statut_dgi]}</td>
                     <td class="text-end text-nowrap">
                         ${v.statut_dgi !== 'certifiee' ? `<button class="btn btn-sm btn-outline-primary" data-certif="${v.id}"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Certifier</button>` : ''}
                         <button class="btn btn-sm btn-outline-secondary" data-ticket="${v.id}" aria-label="Réimprimer le ticket ${esc(v.numero)}"><i class="bi bi-printer" aria-hidden="true"></i></button>
+                        ${r.annuler && v.type === 'FV' && !v.avoir_id && !+v.nb_avoirs ? `<button class="btn btn-sm btn-outline-danger" data-annuler="${v.id}" data-num="${esc(v.numero)}"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Annuler</button>` : ''}
                     </td></tr>`).join('')}</tbody></table></div>`
             : '<div class="vide"><i class="bi bi-receipt" aria-hidden="true"></i>Aucune vente aujourd\'hui.</div>'}`;
     }
     $('#journee-corps').addEventListener('click', async (e) => {
         const t = e.target.closest('[data-ticket]');
         if (t) { imprimer(t.dataset.ticket); return; }
+        const a = e.target.closest('[data-annuler]');
+        if (a) { annulerId = +a.dataset.annuler; $('#annul-num').textContent = a.dataset.num; modales.journee.hide(); setTimeout(() => modales.annul.show(), 350); return; }
         const c = e.target.closest('[data-certif]');
         if (c) {
             c.disabled = true;
@@ -624,7 +644,27 @@
             setTimeout(ouvrirJournee, 350);
         }
     });
-    $('#m-journee').addEventListener('hidden.bs.modal', () => scan.focus());
+    $('#m-journee').addEventListener('hidden.bs.modal', () => { if (!modaleOuverte()) scan.focus(); });
+
+    // Annulation d'une facture : facture d'avoir certifiée (motif obligatoire)
+    let annulerId = null;
+    $('#annul-motif-type').addEventListener('change', () => { $('#annul-motif').hidden = $('#annul-motif-type').value !== ''; if (!$('#annul-motif').hidden) $('#annul-motif').focus(); });
+    $('#m-annul').addEventListener('show.bs.modal', () => { $('#annul-erreur').hidden = true; $('#annul-motif-type').selectedIndex = 0; $('#annul-motif').value = ''; $('#annul-motif').hidden = true; });
+    $('#m-annul').addEventListener('hidden.bs.modal', () => scan.focus());
+    $('#f-annul').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const motif = $('#annul-motif-type').value || $('#annul-motif').value.trim();
+        if (motif.length < 3) { $('#annul-erreur').textContent = 'Indiquez le motif.'; $('#annul-erreur').hidden = false; return; }
+        $('#btn-annul-ok').disabled = true;
+        try {
+            const r = await api('annuler', { body: { id: annulerId, motif } });
+            if (!r.ok) { $('#annul-erreur').textContent = r.message; $('#annul-erreur').hidden = false; son('ko'); return; }
+            modales.annul.hide();
+            son(r.vente.statut_dgi === 'certifiee' ? 'ok' : 'ko');
+            flash(r.vente.statut_dgi === 'certifiee' ? 'ok' : 'ko', 'Facture annulée : avoir ' + esc(r.vente.numero) + (r.vente.statut_dgi === 'certifiee' ? ' certifié.' : ' — certification en attente.'));
+            imprimer(r.vente.id);
+        } finally { $('#btn-annul-ok').disabled = false; }
+    });
     $('#btn-journee').addEventListener('click', ouvrirJournee);
 
     function alertePlate(msg) { flash('ko', esc(msg)); }
@@ -640,13 +680,132 @@
         const liste = $('#attente-liste');
         liste.innerHTML = '<div class="text-center p-3"><div class="spinner-border text-success" role="status"></div></div>';
         const r = await api('attente_liste');
-        liste.innerHTML = r.ok && r.paniers.length
+        if (!r.ok) { liste.innerHTML = `<div class="alert alert-danger">${esc(r.message)}</div>`; return; }
+        const ETATS = { attente: '<span class="pastille pastille-attente">À payer</span>', encours: '<span class="pastille pastille-info">En caisse</span>',
+                        repris: '<span class="pastille pastille-ok">Payé</span>', abandonne: '<span class="pastille pastille-neutre">Annulé</span>' };
+        liste.innerHTML = (r.paniers.length
             ? `<div class="list-group">${r.paniers.map((p) => `<div class="list-group-item d-flex align-items-center gap-3">
                    <div class="flex-grow-1"><strong>${esc(p.libelle)}</strong><div class="small text-secondary">${esc(p.created_at.slice(11, 16))} · ${esc(p.par || '')}</div></div>
                    <button class="btn btn-primary" data-reprendre="${p.id}" ${lignes.length ? 'disabled title="Terminez ou mettez d\'abord en attente le ticket en cours"' : ''}><i class="bi bi-play-circle me-1" aria-hidden="true"></i>Reprendre</button>
                    <button class="btn btn-outline-danger" data-abandon="${p.id}" aria-label="Abandonner le panier ${esc(p.libelle)}"><i class="bi bi-trash3" aria-hidden="true"></i></button>
                </div>`).join('')}</div>`
-            : '<div class="vide"><i class="bi bi-pause-circle" aria-hidden="true"></i>Aucun panier en attente.</div>';
+            : '<div class="vide"><i class="bi bi-pause-circle" aria-hidden="true"></i>Aucun panier en attente.</div>')
+          + (r.envoyes && r.envoyes.length ? `<h3 class="h6 fw-bold mt-4">Mes paniers envoyés à la caisse aujourd'hui</h3>
+            <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Bon</th><th>Heure</th><th>Client</th><th class="num">À payer</th><th>État</th><th></th></tr></thead>
+            <tbody>${r.envoyes.map((p) => `<tr><td class="mono fw-bold">${p.numero}</td><td class="num">${esc(p.created_at.slice(11, 16))}</td><td>${esc(p.client || C.clientDefaut || '—')}</td>
+                <td class="num">${fmt(p.total)}</td><td>${ETATS[p.statut] || ''} ${p.facture ? '<span class="mono small">' + esc(p.facture) + '</span>' : ''}</td>
+                <td class="text-end text-nowrap"><button class="btn btn-sm btn-outline-secondary" data-bon="${p.id}" aria-label="Réimprimer le bon ${p.numero}"><i class="bi bi-printer" aria-hidden="true"></i></button>
+                ${p.statut === 'attente' ? `<button class="btn btn-sm btn-outline-danger" data-abandon="${p.id}" aria-label="Annuler le bon ${p.numero}"><i class="bi bi-x-lg" aria-hidden="true"></i></button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '');
+    }
+
+    /** Charge un panier repris (attente ou envoyé par un vendeur) dans le ticket. */
+    function chargerPanier(p) {
+        const c = p.contenu || {};
+        lignes = c.lignes || []; pharma = { ...pharmaVide(), ...(c.pharma || {}) };
+        ticketFile = c.ticketFile || null; panierId = p.id; panierDest = p.destination || 'attente';
+        sel = lignes.length - 1; majFile();
+        rendre();
+    }
+
+    // ------------------------------------------------------------------
+    //  Vendeur : envoyer le panier à la caisse (F8)
+    // ------------------------------------------------------------------
+    async function envoyerCaisse() {
+        if (!lignes.length || enCours) return;
+        enCours = true;
+        try {
+            const r = await api('attente_mettre', { body: { destination: 'caisse', libelle: pharma.patient || '', ticket_id: ticketFile?.id || null,
+                                                             contenu: { lignes, pharma, ticketFile } } });
+            if (!r.ok) { son('ko'); flash('ko', esc(r.message || 'Envoi impossible.')); return; }
+            const ancien = panierDest === 'attente' ? panierId : null;      // panier mis de côté puis envoyé : on retire l'ancien
+            dernierBon = r.bon;
+            panierId = null; panierDest = null; vider(); ticketFile = null; majFile();
+            if (ancien) api('attente_abandonner', { body: { id: ancien } }).catch(() => {});
+            $('#envoye-num').textContent = r.bon.numero;
+            $('#envoye-info').innerHTML = `${r.bon.client ? esc(r.bon.client) + ' — ' : ''}à payer : <strong>${esc(money(r.bon.total))}</strong>`;
+            son('ok');
+            modales.envoye.show();
+            if (C.autoPrint) imprimerBon(r.bon.id);
+        } catch {
+            flash('ko', 'Connexion au serveur impossible. Le ticket est conservé : réessayez.');
+        } finally {
+            enCours = false;
+        }
+    }
+    function imprimerBon(id) { $('#impression').src = C.bon + '?id=' + id + '&print=1&t=' + Date.now(); }
+    $('#btn-bon-imprimer').addEventListener('click', () => dernierBon && imprimerBon(dernierBon.id));
+    $('#m-envoye').addEventListener('shown.bs.modal', () => $('#m-envoye [data-bs-dismiss]').focus());
+    $('#m-envoye').addEventListener('hidden.bs.modal', () => scan.focus());
+    $('#m-envoye').addEventListener('keydown', (e) => {
+        if (e.key === 'p' || e.key === 'P') { e.preventDefault(); dernierBon && imprimerBon(dernierBon.id); }
+    });
+
+    // ------------------------------------------------------------------
+    //  Caissier : paniers envoyés par les vendeurs (F12)
+    // ------------------------------------------------------------------
+    let aEncaisser = [], nbAvant = 0;
+    async function majCaisse() {
+        if (!C.encaisser) return;
+        try {
+            const r = await api('caisse_liste');
+            if (!r.ok) return;
+            aEncaisser = r.paniers;
+            const n = aEncaisser.filter((p) => p.statut === 'attente').length;
+            const b = $('#a-encaisser-nb');
+            b.textContent = n; b.className = 'badge ' + (n ? 'text-bg-warning' : 'text-bg-secondary');
+            if (n > nbAvant) son('ok');
+            nbAvant = n;
+            if ($('#m-caisse').classList.contains('show')) rendreCaisse();
+        } catch { /* réseau : prochain essai */ }
+    }
+    function rendreCaisse() {
+        $('#caisse-liste').innerHTML = aEncaisser.length
+            ? `<div class="list-group">${aEncaisser.map((p) => {
+                const pris = p.statut === 'encours' && !+p.a_moi;
+                return `<div class="list-group-item d-flex align-items-center gap-3">
+                    <span class="rendu-final mono fs-3 m-0" style="min-width:3ch">${p.numero}</span>
+                    <div class="flex-grow-1"><strong>${esc(p.client || C.clientDefaut || 'Client')}</strong>
+                        <div class="small text-secondary">${esc(p.created_at.slice(11, 16))} · vendeur ${esc(p.vendeur || '')}${pris ? ' · <span class="text-warning-emphasis">en cours chez ' + esc(p.caissier) + '</span>' : ''}</div></div>
+                    <span class="fw-bold num">${esc(money(p.total))}</span>
+                    <button class="btn btn-primary" data-encaisser="${p.id}" ${pris || lignes.length ? 'disabled' : ''}><i class="bi bi-cash-coin me-1" aria-hidden="true"></i>Encaisser</button>
+                    <button class="btn btn-outline-danger" data-annuler-panier="${p.id}" ${pris ? 'disabled' : ''} aria-label="Annuler le bon ${p.numero}"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+                </div>`; }).join('')}</div>${lignes.length ? '<p class="small text-secondary mt-2 mb-0">Terminez d\'abord le ticket en cours.</p>' : ''}`
+            : '<div class="vide"><i class="bi bi-inboxes" aria-hidden="true"></i>Aucun panier à encaisser.</div>';
+    }
+    async function ouvrirCaisse() {
+        if (!C.encaisser || modaleOuverte()) return;
+        rendreCaisse(); modales.caisse.show(); majCaisse();
+    }
+    async function encaisserPanier(id) {
+        if (lignes.length) { flash('ko', 'Terminez ou annulez d\'abord le ticket en cours.'); son('ko'); return; }
+        const r = await api('attente_reprendre', { body: { id } });
+        if (!r.ok) { alertePlate(r.message); son('ko'); majCaisse(); return; }
+        chargerPanier(r.panier);
+        modales.caisse.hide();
+        flash('ok', 'Bon n° ' + (r.panier.numero ?? '') + ' chargé : encaissez.');
+        setTimeout(ouvrirPaiement, 350);
+    }
+    if (C.encaisser) {
+        $('#btn-a-encaisser').addEventListener('click', ouvrirCaisse);
+        $('#m-caisse').addEventListener('shown.bs.modal', () => $('#bon-num').focus());
+        $('#m-caisse').addEventListener('hidden.bs.modal', () => { if (!modaleOuverte()) scan.focus(); });
+        $('#caisse-liste').addEventListener('click', async (e) => {
+            const en = e.target.closest('[data-encaisser]'), an = e.target.closest('[data-annuler-panier]');
+            if (en) encaisserPanier(+en.dataset.encaisser);
+            else if (an && confirm('Annuler ce bon ? Le vendeur devra le refaire.')) {
+                const r = await api('attente_abandonner', { body: { id: +an.dataset.annulerPanier } });
+                if (!r.ok) alertePlate(r.message);
+                majCaisse();
+            }
+        });
+        $('#f-bon').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const n = +$('#bon-num').value.replace(/\D/g, '');
+            const p = aEncaisser.find((x) => +x.numero === n && x.statut === 'attente') || aEncaisser.find((x) => +x.numero === n && +x.a_moi);
+            $('#bon-num').value = '';
+            if (p) encaisserPanier(p.id); else { son('ko'); alertePlate('Bon n° ' + n + ' introuvable ou déjà encaissé.'); }
+        });
+        majCaisse(); setInterval(majCaisse, 5000);
     }
     $('#m-attente').addEventListener('shown.bs.modal', () => ($('#f-attente').hidden ? $('#m-attente .btn-close') : $('#attente-lib')).focus());
     $('#m-attente').addEventListener('hidden.bs.modal', () => scan.focus());
@@ -665,15 +824,15 @@
         if (rep) {
             const r = await api('attente_reprendre', { body: { id: +rep.dataset.reprendre } });
             if (!r.ok) { alertePlate(r.message); return; }
-            const c = r.panier.contenu || {};
-            lignes = c.lignes || []; pharma = { ...pharmaVide(), ...(c.pharma || {}) };
-            ticketFile = c.ticketFile || null; panierId = r.panier.id;
-            sel = lignes.length - 1; majFile();
-            modales.attente.hide(); rendre();
+            chargerPanier(r.panier);
+            modales.attente.hide();
             flash('ok', 'Panier repris : ' + lignes.length + ' ligne(s).');
         } else if (ab && confirm('Abandonner définitivement ce panier ?')) {
-            await api('attente_abandonner', { body: { id: +ab.dataset.abandon } });
+            const r = await api('attente_abandonner', { body: { id: +ab.dataset.abandon } });
+            if (!r.ok) alertePlate(r.message);
             modales.attente.hide(); setTimeout(ouvrirAttente, 350);
+        } else if (e.target.closest('[data-bon]')) {
+            imprimerBon(+e.target.closest('[data-bon]').dataset.bon);
         }
     });
     $('#btn-attente').addEventListener('click', ouvrirAttente);
@@ -858,6 +1017,7 @@
         if (modaleOuverte()) return;
         if (e.key === 'F3') { e.preventDefault(); ouvrirAttente(); return; }
         if (e.key === 'F11') { e.preventDefault(); appelerSuivant(); return; }
+        if (e.key === 'F12' && C.encaisser) { e.preventDefault(); ouvrirCaisse(); return; }
         if (PHARMA && e.key === 'F6') { e.preventDefault(); ouvrirPatient(); return; }
         if (PHARMA && e.key === 'F7') { e.preventDefault(); window.ouvrirOrdo(); return; }
         if (e.key === 'F2') { e.preventDefault(); scan.focus(); scan.select(); }
@@ -902,7 +1062,7 @@
         const saved = JSON.parse(localStorage.getItem(CLE_STOCKAGE) || 'null');
         if (saved && Array.isArray(saved.lignes)) {
             lignes = saved.lignes; pharma = { ...pharmaVide(), ...(saved.pharma || {}) };
-            ticketFile = saved.ticketFile || null; panierId = saved.panierId || null;
+            ticketFile = saved.ticketFile || null; panierId = saved.panierId || null; panierDest = saved.panierDest || null;
             sel = lignes.length - 1;
             if (lignes.length) flash('', 'Ticket en cours restauré (' + lignes.length + ' ligne(s)).');
         }

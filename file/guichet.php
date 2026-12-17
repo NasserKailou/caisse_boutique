@@ -12,7 +12,7 @@ $u = exiger_perm('file.guichet');
 $services = services_file();
 // Services cochés par défaut selon le rôle
 $defaut = match ($u['role']) {
-    'pharmacien', 'vendeur' => ['pharmacie', 'alimentation'],
+    'pharmacien', 'caissier', 'vendeur' => ['pharmacie', 'alimentation'],
     'accueil'               => ['clinique'],
     'laborantin'            => ['clinique'],
     default                 => ['clinique'],

@@ -15,6 +15,8 @@ $autorise = $v && (
     peut('admin') || (int) $v['vendeur_id'] === $u['id']
     || ($v['module'] === 'pharmacie' && peut('caisse.pharmacie'))
     || ($v['module'] === 'clinique' && peut('clinique.consultations'))
+    || peut('factures.situation')                                   // réimpression depuis « Factures & situation »
+    || (!empty($v['patient_id']) && peut('clinique.patients'))      // reçus rattachés au dossier patient
 );
 if (!$autorise) {
     http_response_code(404);
@@ -98,6 +100,7 @@ $tp = (float) $v['part_assureur'] > 0;
         <tr><td>N°</td><td class="r b"><?= e($v['numero']) ?></td></tr>
         <tr><td>Date</td><td class="r"><?= e(date('d/m/Y H:i:s', strtotime($v['created_at']))) ?></td></tr>
         <tr><td><?= $v['module'] === 'alimentation' ? 'Caissier' : 'Opérateur' ?></td><td class="r"><?= e($v['vendeur']) ?></td></tr>
+        <?php if (!empty($v['prepare_par_nom'])): ?><tr><td>Vendeur</td><td class="r"><?= e($v['prepare_par_nom']) ?></td></tr><?php endif; ?>
         <?php if ($estAvoir): ?>
             <tr><td>Annule</td><td class="r b"><?= e($v['numero_origine']) ?></td></tr>
             <tr><td colspan="2">Motif : <?= e($v['motif_avoir']) ?></td></tr>
@@ -187,6 +190,7 @@ $tp = (float) $v['part_assureur'] > 0;
 
     <?php if ($v['module'] === 'clinique' && !$estAvoir && param('clinique_mention_recu')): ?><div class="c" style="margin-top:2mm;font-size:10.5px"><?= e(param('clinique_mention_recu')) ?></div><?php endif; ?>
     <?php if (param('ticket_pied')): ?><div class="sep"></div><div class="c"><?= e(param('ticket_pied')) ?></div><?php endif; ?>
+    <div class="c" style="margin-top:2mm;font-size:9.5px">Logiciel <?= e(APP_NOM) ?> — <?= e(APP_EDITEUR) ?></div>
 </div>
 
 <div class="outils">

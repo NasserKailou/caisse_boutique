@@ -1,0 +1,30 @@
+# kobi-Soft — adresses sans « .php »
+#   /caisse_boutique/caisse/ticket?id=12  est servi par  caisse/ticket.php
+#   Un ancien lien en .php (favori, QR code déjà imprimé) est redirigé vers l'adresse propre.
+Options -MultiViews -Indexes
+DirectoryIndex index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Chemin de base de l'application (ex. /caisse_boutique/), quel que soit le dossier d'installation
+    RewriteCond %{REQUEST_URI}::$1 ^(.*?/)(.*)::\2$
+    RewriteRule ^(.*)$ - [E=BASE:%1]
+
+    # 1. Lien tapé avec .php (GET/HEAD uniquement : un formulaire POST n'est jamais redirigé)
+    #    — …/index.php → dossier ;  …/page.php → …/page   (302 : rien n'est mis en cache par le navigateur)
+    #    Les points d'entrée d'API (api.php) et le PATH_INFO (api.php/status) ne sont pas concernés.
+    RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+    RewriteCond %{THE_REQUEST} \.php[\s?]
+    RewriteRule ^((?:[^/]+/)*)index\.php$ %{ENV:BASE}$1 [R=302,L]
+    RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+    RewriteCond %{THE_REQUEST} \.php[\s?]
+    RewriteCond $1 !(^|/)api$
+    RewriteRule ^(.+)\.php$ %{ENV:BASE}$1 [R=302,L]
+
+    # 2. Adresse propre → script PHP correspondant (réécriture interne, invisible)
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_FILENAME}.php -f
+    RewriteRule ^(.+?)/?$ $1.php [L]
+</IfModule>
