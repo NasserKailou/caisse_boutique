@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =====================================================================
-#  Recette automatisée par HTTP — Caisse Alimentation
+#  Recette automatisée par HTTP — Caisse certifiée (alimentation, pharmacie, clinique)
 #  Usage : bash tests/recette_http.sh [URL_DE_BASE]
 #     ex. : bash tests/recette_http.sh http://localhost:8085/caisse_boutique
 #  Prérequis : base installée avec les comptes de test (php install/install.php)
@@ -21,7 +21,7 @@ ean13()   { local b=$1 s=0; for i in $(seq 0 11); do d=${b:$i:1}; [ $((i%2)) -eq
 echo "== Recette sur $B"
 
 echo "-- Sécurité"
-for f in install/install.php includes/helpers.php config/database.php sql/alimentation_schema.sql; do
+for f in install/install.php includes/helpers.php config/database.php sql/schema.sql mcf/LISEZMOI.md; do
     c=$(curl -s -o /dev/null -w '%{http_code}' "$B/$f"); verifier "$f inaccessible (HTTP $c)" $([ "$c" = 403 ] && echo 0 || echo 1)
 done
 c=$(curl -s -o /dev/null -w '%{http_code}' "$B/dgi_simulateur/api.php/status"); verifier "API DGI sans jeton refusée (HTTP $c)" $([ "$c" = 401 ] && echo 0 || echo 1)
@@ -69,7 +69,7 @@ echo "-- Administration"
 C=$(curl -s -c "$JA" -b "$JA" "$B/auth/login.php" | jeton)
 R=$(curl -s -o /dev/null -w '%{redirect_url}' -c "$JA" -b "$JA" -d "csrf=$C&mode=mdp&username=admin&password=Admin@2026" "$B/auth/login.php")
 verifier "Connexion administrateur" $(contient "$R" "admin/index.php")
-for p in index produits "produits.php?edit=0" categories stock etiquettes ventes "ventes.php?id=$VID" rapports utilisateurs dgi parametres journal; do
+for p in index produits "produits.php?edit=0" categories stock etiquettes ventes "ventes.php?id=$VID" rapports utilisateurs dgi parametres journal partenaires files integrite; do
     [[ $p == *.php* ]] && U="$B/admin/$p" || U="$B/admin/$p.php"
     H=$(curl -s -b "$JA" -w '\n%{http_code}' "$U"); c=$(echo "$H" | tail -1)
     e=$(echo "$H" | grep -cE '<b>(Warning|Fatal error|Notice|Deprecated)</b>|Uncaught')
@@ -80,6 +80,19 @@ R=$(curl -s -o /dev/null -w '%{redirect_url}' -b "$JA" -c "$JA" -d "csrf=$CA&act
 AV=$(curl -s -b "$JA" "$R")
 verifier "Avoir émis et certifié" $(echo "$AV" | grep -q 'Facture d&#039;avoir\|Facture d.avoir' && echo "$AV" | grep -q 'pastille-ok' && echo 0 || echo 1)
 V=$(curl -s "$B/dgi_simulateur/verifier.php?c=$CODE"); verifier "Facture d'origine signalée « annulée par un avoir »" $(contient "$V" 'annulée par un avoir')
+
+echo "-- Modules pharmacie, clinique et file d'attente (compte administrateur)"
+for U in caisse/index.php?module=pharmacie pharmacie/produits.php pharmacie/receptions.php pharmacie/peremptions.php pharmacie/fournisseurs.php \
+         clinique/index.php clinique/patients.php clinique/consultations.php clinique/laboratoire.php clinique/soins.php clinique/rdv.php \
+         clinique/actes.php clinique/personnel.php clinique/rapports.php file/guichet.php file/borne.php file/ecran.php; do
+    H=$(curl -s -b "$JA" -w '\n%{http_code}' "$B/$U"); c=$(echo "$H" | tail -1)
+    e=$(echo "$H" | grep -cE '<b>(Warning|Fatal error|Notice|Deprecated|Parse error)</b>|Uncaught')
+    verifier "Page $U (HTTP $c, erreurs PHP : $e)" $([ "$c" = 200 ] && [ "$e" = 0 ] && echo 0 || echo 1)
+done
+c=$(curl -s -o /dev/null -w '%{http_code}' -b "$JV" "$B/pharmacie/produits.php"); verifier "Caissier refusé au catalogue pharmacie (HTTP $c)" $([ "$c" = 302 ] && echo 0 || echo 1)
+c=$(curl -s -o /dev/null -w '%{http_code}' -b "$JV" "$B/clinique/laboratoire.php"); verifier "Caissier refusé au laboratoire (HTTP $c)" $([ "$c" = 302 ] && echo 0 || echo 1)
+c=$(curl -s -o /dev/null -w '%{http_code}' -b "$JV" "$B/clinique/actes.php"); verifier "Caissier refusé à la tarification des actes (HTTP $c)" $([ "$c" = 302 ] && echo 0 || echo 1)
+P=$(curl -s -b "$JA" "$B/admin/integrite.php"); verifier "Chaîne d'intégrité intacte" $(contient "$P" 'intacte')
 
 echo "-- Résilience (panne DGI simulée)"
 CD=$(curl -s -b "$JA" "$B/admin/dgi.php" | jeton)

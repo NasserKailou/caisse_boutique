@@ -5,7 +5,7 @@
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
 require_once __DIR__ . '/../includes/ventes.php';
-$u  = exiger_role('admin');
+$u  = exiger_perm('admin');
 $db = getDB();
 
 // Recherche AJAX d'un produit pour le formulaire (scan ou nom)
@@ -13,7 +13,7 @@ if (isset($_GET['chercher'])) {
     $_SERVER['HTTP_ACCEPT'] = 'application/json';
     $code = trim((string) $_GET['chercher']);
     $res = decoder_code($code);
-    json_reponse(['ok' => true, 'produits' => $res ? [produit_public($res['produit'])] : rechercher_produits($code, 8)]);
+    json_reponse(['ok' => true, 'produits' => $res ? [produit_public($res['produit'])] : rechercher_produits($code, 'alimentation', 8)]);
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -23,7 +23,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $qte   = (float) str_replace([' ', ','], ['', '.'], (string) ($_POST['quantite'] ?? '0'));
     $ref   = mb_substr(trim((string) ($_POST['reference'] ?? '')), 0, 40) ?: null;
     $com   = mb_substr(trim((string) ($_POST['commentaire'] ?? '')), 0, 255) ?: null;
-    $st = $db->prepare('SELECT * FROM produits WHERE id = ?');
+    // Les produits de pharmacie se gèrent par lots (pharmacie/receptions.php, pharmacie/peremptions.php)
+    $st = $db->prepare("SELECT * FROM produits WHERE id = ? AND module = 'alimentation'");
     $st->execute([$id]);
     $p = $st->fetch();
     if (!$p) {
@@ -49,20 +50,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $fProd = (int) ($_GET['produit'] ?? 0);
 $fType = (string) ($_GET['type'] ?? '');
-$where = ['1=1']; $args = [];
+$where = ["p.module = 'alimentation'"]; $args = [];
 if ($fProd) { $where[] = 'm.produit_id = ?'; $args[] = $fProd; }
 if ($fType) { $where[] = 'm.type = ?'; $args[] = $fType; }
 $st = $db->prepare('SELECT m.*, p.nom, p.unite, u.prenom FROM mouvements_stock m JOIN produits p ON p.id = m.produit_id
                     LEFT JOIN utilisateurs u ON u.id = m.utilisateur_id WHERE ' . implode(' AND ', $where) . ' ORDER BY m.id DESC LIMIT 200');
 $st->execute($args);
 $mvts = $st->fetchAll();
-$alertes = $db->query('SELECT id, nom, stock, stock_alerte, unite, prix_achat FROM produits WHERE actif = 1 AND stock <= stock_alerte ORDER BY stock')->fetchAll();
-$valeur = (float) $db->query('SELECT COALESCE(SUM(GREATEST(stock, 0) * prix_achat), 0) FROM produits WHERE actif = 1')->fetchColumn();
+$alertes = $db->query("SELECT id, nom, stock, stock_alerte, unite, prix_achat FROM produits WHERE module = 'alimentation' AND actif = 1 AND stock <= stock_alerte ORDER BY stock")->fetchAll();
+$valeur = (float) $db->query("SELECT COALESCE(SUM(GREATEST(stock, 0) * prix_achat), 0) FROM produits WHERE module = 'alimentation' AND actif = 1")->fetchColumn();
 $prodSel = null;
 if ($fProd) { $s = $db->prepare('SELECT * FROM produits WHERE id = ?'); $s->execute([$fProd]); $prodSel = $s->fetch(); }
 
 $libTypes = ['entree' => ['Réception', 'pastille-ok'], 'vente' => ['Vente', 'pastille-neutre'], 'retour' => ['Retour (avoir)', 'pastille-attente'],
-             'ajustement' => ['Ajustement', 'pastille-ko'], 'inventaire' => ['Inventaire', 'pastille-neutre']];
+             'ajustement' => ['Ajustement', 'pastille-ko'], 'inventaire' => ['Inventaire', 'pastille-neutre'], 'perime' => ['Retrait (périmé)', 'pastille-ko']];
 layout_debut('Stock', 'stock');
 ?>
 <div class="row g-3 mb-3">

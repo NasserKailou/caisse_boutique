@@ -1,5 +1,7 @@
 # 5. Certification des factures — simulateur DGI
 
+> Ce chapitre décrit le canal **API e-MCF** et son simulateur. Le canal **MCF physique** (échange de fichiers avec le pilote du boîtier), le choix TEST / PRODUCTION et l'ensemble des garanties sont décrits dans le [dossier technique de certification](09-dossier-certification-dgi.md).
+
 ## 5.1 Principe
 
 Chaque facture émise doit être **certifiée** par l'administration fiscale. L'accès aux API de la DGI n'étant pas disponible, l'application embarque un **simulateur** (`dgi_simulateur/`) qui joue le rôle du serveur de la DGI. Il reproduit le circuit des systèmes électroniques de facturation certifiée (de type SECeF / e-MCF) :

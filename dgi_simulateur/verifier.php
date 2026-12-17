@@ -7,6 +7,11 @@ require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/Simulateur.php';
 
 $code = strtoupper(trim((string) ($_GET['c'] ?? '')));
+// QR du MCF : « F;NIM;SIGNATURE;NIF;AAAAMMJJHHMMSS » → la signature sert de code
+if (str_contains($code, ';')) {
+    $parts = explode(';', $code);
+    $code = trim($parts[2] ?? '');
+}
 $res  = null;
 if ($code !== '' && preg_match('/^[A-Z0-9-]{10,40}$/', $code)) {
     [, $res] = (new DgiSimulateur())->traiter('GET', 'verify/' . $code, null, '');
@@ -31,7 +36,7 @@ $valide = $res && !empty($res['valid']);
 
     <form method="get" class="d-flex gap-2 mb-4">
         <label for="c" class="visually-hidden">Code de certification</label>
-        <input id="c" name="c" class="form-control" placeholder="SIM-XXXX-XXXX-XXXX-XXXX-XXXX" value="<?= e($code) ?>" autocomplete="off">
+        <input id="c" name="c" class="form-control" placeholder="Code e-MCF (SIM-XXXX-…) ou signature / QR du MCF" value="<?= e($code) ?>" autocomplete="off">
         <button class="btn btn-primary"><i class="bi bi-search" aria-hidden="true"></i><span class="visually-hidden">Vérifier</span></button>
     </form>
 

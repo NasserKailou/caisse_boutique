@@ -1,4 +1,4 @@
-# Documentation — Caisse Alimentation
+# Documentation — Caisse certifiée (alimentation · pharmacie · clinique)
 
 | # | Document | Pour qui |
 |---|---|---|
@@ -10,5 +10,7 @@
 | 6 | [Architecture technique](06-architecture-technique.md) | Développeurs |
 | 7 | [Recette (tests)](07-recette.md) | Recette, développeurs |
 | 8 | [Design system et choix UX](08-design-system.md) | Développeurs, design |
+| 9 | [Dossier technique de certification DGI](09-dossier-certification-dgi.md) | DGI, responsable du projet |
+| 10 | [Pharmacie, clinique et files d'attente](10-pharmacie-clinique-files.md) | Pharmaciens, accueil, soignants, administrateur |
 
 Démarrage rapide : [README du projet](../README.md).

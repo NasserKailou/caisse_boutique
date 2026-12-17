@@ -1,7 +1,8 @@
 <?php
 /**
- * Mise en page de l'administration.
- *   layout_debut('Produits', 'produits', '<a class="btn …">…</a>');
+ * Mise en page de l'espace de gestion (tous modules, menu selon le rôle).
+ *   layout_debut('Produits', 'admin/produits.php', '<a class="btn …">…</a>');
+ *   (un identifiant court « produits » désigne admin/produits.php)
  *   … contenu …
  *   layout_fin();
  */
@@ -10,28 +11,9 @@ declare(strict_types=1);
 function layout_debut(string $titre, string $actif, string $actions = ''): void
 {
     $u = utilisateur();
-    $enAttente = (int) getDB()->query("SELECT COUNT(*) FROM ventes WHERE statut_dgi <> 'certifiee'")->fetchColumn();
-    $alertes   = (int) getDB()->query('SELECT COUNT(*) FROM produits WHERE actif = 1 AND stock <= stock_alerte')->fetchColumn();
     $logo = logo_url();
-    $menu = [
-        'Pilotage' => [
-            ['index',        'speedometer2',    'Tableau de bord', 0],
-            ['ventes',       'receipt',         'Ventes & factures', $enAttente],
-            ['rapports',     'bar-chart-line',  'Rapports', 0],
-        ],
-        'Catalogue' => [
-            ['produits',     'box-seam',        'Produits', 0],
-            ['categories',   'tags',            'Catégories', 0],
-            ['stock',        'boxes',           'Stock', $alertes],
-            ['etiquettes',   'upc',             'Étiquettes code-barres', 0],
-        ],
-        'Configuration' => [
-            ['utilisateurs', 'people',          'Utilisateurs', 0],
-            ['dgi',          'patch-check',     'Certification DGI', 0],
-            ['parametres',   'gear',            'Paramètres', 0],
-            ['journal',      'journal-text',    'Journal d\'audit', 0],
-        ],
-    ];
+    $menu = menu_gestion();
+    if (!str_contains($actif, '/')) $actif = "admin/$actif.php";
     ?>
 <!DOCTYPE html>
 <html lang="fr">
@@ -50,13 +32,12 @@ function layout_debut(string $titre, string $actif, string $actions = ''): void
     <nav class="admin-nav" id="admin-nav" aria-label="Menu principal">
         <div class="admin-brand">
             <span class="logo"><?php if ($logo): ?><img src="<?= e($logo) ?>" alt=""><?php else: ?><i class="bi bi-basket2-fill" aria-hidden="true"></i><?php endif; ?></span>
-            <div><strong><?= e(param('boutique_nom', APP_NOM)) ?></strong><small>Administration</small></div>
+            <div><strong><?= e(param('boutique_nom', APP_NOM)) ?></strong><small><?= e(role_libelle($u['role'])) ?></small></div>
         </div>
-        <a class="nav-item" href="<?= e(url('caisse/index.php')) ?>"><i class="bi bi-display" aria-hidden="true"></i>Ouvrir la caisse</a>
         <?php foreach ($menu as $section => $items): ?>
             <div class="nav-section"><?= e($section) ?></div>
-            <?php foreach ($items as [$cle, $icone, $libelle, $compteur]): ?>
-                <a class="nav-item<?= $cle === $actif ? ' active' : '' ?>" href="<?= e(url("admin/$cle.php")) ?>" <?= $cle === $actif ? 'aria-current="page"' : '' ?>>
+            <?php foreach ($items as [$cle, $icone, $libelle, , $compteur]): ?>
+                <a class="nav-item<?= $cle === $actif ? ' active' : '' ?>" href="<?= e(url($cle)) ?>" <?= $cle === $actif ? 'aria-current="page"' : '' ?>>
                     <i class="bi bi-<?= $icone ?>" aria-hidden="true"></i><?= e($libelle) ?>
                     <?php if ($compteur > 0): ?><span class="nav-compteur" aria-label="<?= $compteur ?> élément(s) à traiter"><?= $compteur ?></span><?php endif; ?>
                 </a>
@@ -129,4 +110,45 @@ function pastille_dgi(string $statut): string
         'echec'      => '<span class="pastille pastille-ko">Échec</span>',
         default      => '<span class="pastille pastille-attente">En attente</span>',
     };
+}
+
+/** Pastille de module (alimentation, pharmacie, clinique). */
+function pastille_module(string $module): string
+{
+    $ic = MODULES[$module][1] ?? 'circle';
+    return '<span class="pastille pastille-module pastille-' . e($module) . '"><i class="bi bi-' . $ic . '" aria-hidden="true"></i> '
+         . e(libelle_module($module)) . '</span>';
+}
+
+/** Lien vers la page de garde du justificatif certifié (ticket / reçu). */
+function lien_facture(array $v, string $classe = 'link-dark fw-semibold'): string
+{
+    return '<a class="' . $classe . ' text-decoration-none" href="' . e(url('caisse/ticket.php?id=' . (int) $v['id'])) . '" target="_blank">'
+         . e($v['numero']) . '</a>';
+}
+
+/** Ouvre un formulaire POST protégé (avec jeton CSRF). */
+function form_post(string $action = '', string $attrs = ''): string
+{
+    return '<form method="post"' . ($action !== '' ? ' action="' . e($action) . '"' : '') . ($attrs ? " $attrs" : '') . '>' . csrf_field();
+}
+
+/**
+ * Exécute une action POST protégée (CSRF), affiche le message et redirige (motif PRG).
+ * $fn renvoie le message de succès (ou null) ; une erreur métier (VenteException, FileException)
+ * devient un message d'erreur, toute autre exception est journalisée.
+ */
+function traiter_post(callable $fn, string $retour): never
+{
+    csrf_verifier();
+    try {
+        $msg = $fn();
+        if ($msg) flash($msg);
+    } catch (VenteException | FileException $e) {
+        flash($e->getMessage(), 'danger');
+    } catch (Throwable $t) {
+        error_log('traiter_post: ' . $t->getMessage());
+        flash('Erreur interne : ' . $t->getMessage(), 'danger');
+    }
+    rediriger($retour);
 }

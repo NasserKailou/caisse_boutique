@@ -1,14 +1,16 @@
 <?php
 /**
- * Logique métier des ventes : lecture des codes-barres, calcul des taxes,
- * enregistrement, mouvements de stock, certification DGI et avoirs.
+ * Facturation commune aux trois modules (alimentation, pharmacie, clinique) :
+ * lecture des codes-barres, lots FEFO, tiers payant, calcul des taxes,
+ * enregistrement, chaînage d'intégrité, certification et avoirs.
  *
  * Règle d'or : le serveur ne fait JAMAIS confiance aux prix envoyés par le
- * navigateur. Seuls l'identifiant du produit et la quantité sont acceptés.
+ * navigateur. Seuls l'identifiant du produit / de la prestation et la quantité
+ * sont acceptés ; tout le reste est relu en base.
  */
 declare(strict_types=1);
 
-require_once __DIR__ . '/dgi_client.php';
+require_once __DIR__ . '/certification.php';
 
 class VenteException extends RuntimeException {}
 
@@ -30,68 +32,132 @@ function produit_public(array $p): array
         'stock'      => (float) $p['stock'],
         'categorie'  => $p['categorie'] ?? null,
         'couleur'    => $p['couleur'] ?? null,
+        'dci'        => $p['dci'] ?? null,
+        'forme'      => trim(($p['forme'] ?? '') . ' ' . ($p['dosage'] ?? '')) ?: null,
+        'ordonnance' => (bool) ($p['ordonnance_requise'] ?? false),
+        'liste'      => $p['liste'] ?? 'libre',
+        'peremption' => $p['prochaine_peremption'] ?? null,
     ];
 }
 
-const SQL_PRODUIT = 'SELECT p.*, c.nom AS categorie, c.couleur FROM produits p
-                     LEFT JOIN categories c ON c.id = p.categorie_id WHERE p.actif = 1';
+function sql_produit(string $module): string
+{
+    $peremption = $module === 'pharmacie'
+        ? ', (SELECT MIN(l.date_peremption) FROM lots l WHERE l.produit_id = p.id AND l.quantite > 0 AND l.date_peremption >= CURDATE()) AS prochaine_peremption'
+        : '';
+    return "SELECT p.*, c.nom AS categorie, c.couleur$peremption FROM produits p
+            LEFT JOIN categories c ON c.id = p.categorie_id WHERE p.actif = 1 AND p.module = " . getDB()->quote($module);
+}
 
 /**
- * Décode un code scanné.
- *  - code-barres exact (EAN-13, EAN-8, UPC, code interne) ;
- *  - code « balance » EAN-13 commençant par 20…29 : 2P PPPPP WWWWW C
- *    (PLU sur 5 chiffres + poids en grammes sur 5 chiffres).
+ * Décode un code scanné :
+ *  - code-barres exact (EAN-13, EAN-8, UPC, CIP, code interne) ;
+ *  - code « balance » EAN-13 20…29 + PLU 5 chiffres + poids en grammes (alimentation).
  * @return array{produit:array, quantite:?float}|null
  */
-function decoder_code(string $code): ?array
+function decoder_code(string $code, string $module = 'alimentation'): ?array
 {
     $code = preg_replace('/\s+/', '', $code);
     if ($code === '' || strlen($code) > 32) return null;
     $db = getDB();
 
-    $st = $db->prepare(SQL_PRODUIT . ' AND p.code_barre = :c LIMIT 1');
+    $st = $db->prepare(sql_produit($module) . ' AND p.code_barre = :c LIMIT 1');
     $st->execute([':c' => $code]);
     if ($p = $st->fetch()) {
         return ['produit' => $p, 'quantite' => null];
     }
 
-    $prefixes = array_map('trim', explode(',', (string) param('ean_poids_prefixes', '20,21,22,23,24,25,26,27,28,29')));
-    if (preg_match('/^\d{13}$/', $code) && in_array(substr($code, 0, 2), $prefixes, true)) {
-        $plu    = substr($code, 2, 5);
-        $grammes = (int) substr($code, 7, 5);
-        $st = $db->prepare(SQL_PRODUIT . ' AND p.code_plu = :plu AND p.vendu_au_poids = 1 LIMIT 1');
-        $st->execute([':plu' => $plu]);
-        if (($p = $st->fetch()) && $grammes > 0) {
-            return ['produit' => $p, 'quantite' => $grammes / 1000];
+    if ($module === 'alimentation') {
+        $prefixes = array_map('trim', explode(',', (string) param('ean_poids_prefixes', '20,21,22,23,24,25,26,27,28,29')));
+        if (preg_match('/^\d{13}$/', $code) && in_array(substr($code, 0, 2), $prefixes, true)) {
+            $plu     = substr($code, 2, 5);
+            $grammes = (int) substr($code, 7, 5);
+            $st = $db->prepare(sql_produit($module) . ' AND p.code_plu = :plu AND p.vendu_au_poids = 1 LIMIT 1');
+            $st->execute([':plu' => $plu]);
+            if (($p = $st->fetch()) && $grammes > 0) {
+                return ['produit' => $p, 'quantite' => $grammes / 1000];
+            }
         }
     }
     return null;
 }
 
-/** Recherche par nom, code-barres partiel ou PLU. */
-function rechercher_produits(string $q, int $limite = 12): array
+/** Recherche par nom, DCI (pharmacie), code-barres partiel ou PLU. */
+function rechercher_produits(string $q, string $module = 'alimentation', int $limite = 12): array
 {
     $q = trim($q);
     if (mb_strlen($q) < 2) return [];
-    $st = getDB()->prepare(SQL_PRODUIT . ' AND (p.nom LIKE :q OR p.code_barre LIKE :d OR p.code_plu = :e)
+    $st = getDB()->prepare(sql_produit($module) . ' AND (p.nom LIKE :q OR p.dci LIKE :q2 OR p.code_barre LIKE :d OR p.code_plu = :e)
                             ORDER BY (p.nom LIKE :debut) DESC, p.nom LIMIT ' . (int) $limite);
-    $st->execute([':q' => "%$q%", ':d' => "$q%", ':e' => $q, ':debut' => "$q%"]);
+    $st->execute([':q' => "%$q%", ':q2' => "%$q%", ':d' => "$q%", ':e' => $q, ':debut' => "$q%"]);
     return array_map('produit_public', $st->fetchAll());
 }
 
 /** Ajoute un mouvement de stock et met à jour le stock du produit. */
-function mouvement_stock(int $produitId, string $type, float $quantite, ?string $ref, ?string $commentaire, ?int $userId): float
+function mouvement_stock(int $produitId, string $type, float $quantite, ?string $ref, ?string $commentaire, ?int $userId, ?int $lotId = null): float
 {
     $db = getDB();
     $db->prepare('UPDATE produits SET stock = stock + :q WHERE id = :id')->execute([':q' => $quantite, ':id' => $produitId]);
     $st = $db->prepare('SELECT stock FROM produits WHERE id = :id');
     $st->execute([':id' => $produitId]);
     $apres = (float) $st->fetchColumn();
-    $db->prepare('INSERT INTO mouvements_stock (produit_id, type, quantite, stock_apres, reference, commentaire, utilisateur_id)
-                  VALUES (:p, :t, :q, :a, :r, :c, :u)')
-       ->execute([':p' => $produitId, ':t' => $type, ':q' => $quantite, ':a' => $apres,
+    $db->prepare('INSERT INTO mouvements_stock (produit_id, lot_id, type, quantite, stock_apres, reference, commentaire, utilisateur_id)
+                  VALUES (:p, :l, :t, :q, :a, :r, :c, :u)')
+       ->execute([':p' => $produitId, ':l' => $lotId, ':t' => $type, ':q' => $quantite, ':a' => $apres,
                   ':r' => $ref, ':c' => $commentaire, ':u' => $userId]);
     return $apres;
+}
+
+// ---------------------------------------------------------------------
+//  Lots (pharmacie) — FEFO : premier périmé, premier sorti
+// ---------------------------------------------------------------------
+
+/**
+ * Prélève $qte sur les lots NON périmés du produit, du plus proche de la
+ * péremption au plus lointain. À appeler dans une transaction.
+ * @return list<array{id:int, numero:string, peremption:string, qte:float}>
+ */
+function prelever_lots(array $produit, float $qte, string $ref, int $userId): array
+{
+    $db = getDB();
+    $st = $db->prepare('SELECT * FROM lots WHERE produit_id = :p AND quantite > 0 AND date_peremption >= CURDATE()
+                        ORDER BY date_peremption, id FOR UPDATE');
+    $st->execute([':p' => $produit['id']]);
+    $reste = $qte;
+    $pris = [];
+    foreach ($st->fetchAll() as $lot) {
+        if ($reste <= 0) break;
+        $q = min($reste, (float) $lot['quantite']);
+        $db->prepare('UPDATE lots SET quantite = quantite - :q WHERE id = :id')->execute([':q' => $q, ':id' => $lot['id']]);
+        mouvement_stock((int) $produit['id'], 'vente', -$q, $ref, null, $userId, (int) $lot['id']);
+        $pris[] = ['id' => (int) $lot['id'], 'numero' => $lot['numero_lot'], 'peremption' => $lot['date_peremption'], 'qte' => $q];
+        $reste -= $q;
+    }
+    if ($reste > 0.0001) {
+        if (param('stock_negatif', '1') !== '1') {
+            throw new VenteException("Stock non périmé insuffisant pour « {$produit['nom']} ».");
+        }
+        mouvement_stock((int) $produit['id'], 'vente', -$reste, $ref, 'Hors lot (stock insuffisant)', $userId);
+    }
+    return $pris;
+}
+
+/** Remet en stock (avoir) en recréditant les lots d'origine. */
+function restituer_lots(int $produitId, float $qte, ?string $lotsJson, string $ref, string $commentaire, int $userId): void
+{
+    $db = getDB();
+    $lots = $lotsJson ? (json_decode($lotsJson, true) ?: []) : [];
+    $reste = $qte;
+    foreach ($lots as $l) {
+        if ($reste <= 0) break;
+        $q = min($reste, (float) $l['qte']);
+        $db->prepare('UPDATE lots SET quantite = quantite + :q WHERE id = :id')->execute([':q' => $q, ':id' => $l['id']]);
+        mouvement_stock($produitId, 'retour', $q, $ref, $commentaire, $userId, (int) $l['id']);
+        $reste -= $q;
+    }
+    if ($reste > 0.0001) {
+        mouvement_stock($produitId, 'retour', $reste, $ref, $commentaire, $userId);
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -100,7 +166,7 @@ function mouvement_stock(int $produitId, string $type, float $quantite, ?string 
 
 /**
  * Ventilation par groupe de taxe à partir de lignes [groupe_taxe, taux_tva, montant_ttc].
- * Les prix de vente sont TTC : HT = TTC / (1 + taux).
+ * Les prix sont TTC : HT = TTC / (1 + taux).
  */
 function ventiler_taxes(array $lignes): array
 {
@@ -123,25 +189,44 @@ function ventiler_taxes(array $lignes): array
     return $tot;
 }
 
+/** Ligne de facture normalisée : taux du groupe et montants HT / TVA calculés. */
+function ligne_facture(array $l): array
+{
+    if (isset($l['taux_tva'])) {
+        $taux = (float) $l['taux_tva'];           // avoir : taux figé de la facture d'origine
+    } else {
+        $g = groupes_taxe()[$l['groupe_taxe']] ?? null;
+        if (!$g) throw new VenteException("Groupe de taxe « {$l['groupe_taxe']} » inactif pour « {$l['designation']} ».");
+        $taux = (float) $g['taux'];
+    }
+    $ttc  = round((float) $l['montant_ttc']);
+    $ht   = round($ttc / (1 + $taux / 100));
+    $l['montant_ttc'] = $ttc;
+    return $l + [
+        'produit_id' => null, 'prestation_id' => null, 'ligne_origine_id' => null, 'code_barre' => null,
+        'unite' => 'piece', 'remise' => 0, 'lots' => null,
+        'taux_tva' => $taux, 'montant_ht' => $ht, 'montant_tva' => $ttc - $ht,
+    ];
+}
+
 /**
  * Construit les lignes d'une vente depuis le panier [{id, quantite}].
  * Les produits sont relus en base (verrouillés) : prix, taxe, stock.
+ * Chaque ligne garde le produit lu dans '_produit' (retiré avant insertion).
  */
-function construire_lignes(array $panier): array
+function construire_lignes(array $panier, string $module = 'alimentation'): array
 {
     if (!$panier) throw new VenteException('Le panier est vide.');
     if (count($panier) > 300) throw new VenteException('Trop de lignes dans le panier.');
 
-    $groupes = groupes_taxe();
-    $db = getDB();
-    $st = $db->prepare('SELECT * FROM produits WHERE id = :id AND actif = 1 FOR UPDATE');
+    $st = getDB()->prepare('SELECT * FROM produits WHERE id = :id AND actif = 1 AND module = :m FOR UPDATE');
     $stockNegatif = param('stock_negatif', '1') === '1';
     $lignes = [];
 
     foreach ($panier as $item) {
         $id  = (int) ($item['id'] ?? 0);
         $qte = round((float) ($item['quantite'] ?? 0), 3);
-        $st->execute([':id' => $id]);
+        $st->execute([':id' => $id, ':m' => $module]);
         $p = $st->fetch();
         if (!$p) throw new VenteException("Produit introuvable ou désactivé (#$id).");
         if ($qte <= 0 || $qte > 9999) throw new VenteException("Quantité invalide pour « {$p['nom']} ».");
@@ -151,102 +236,239 @@ function construire_lignes(array $panier): array
         if (!$stockNegatif && (float) $p['stock'] < $qte) {
             throw new VenteException("Stock insuffisant pour « {$p['nom']} » (reste " . fmt_qte($p['stock'], $p['unite']) . ').');
         }
-        $g = $groupes[$p['groupe_taxe']] ?? null;
-        if (!$g) throw new VenteException("Groupe de taxe inactif pour « {$p['nom']} ».");
-
-        $ttc  = round((float) $p['prix_vente'] * $qte);
-        $taux = (float) $g['taux'];
-        $ht   = round($ttc / (1 + $taux / 100));
-        $lignes[] = [
+        $nom = $p['nom'];
+        if ($module === 'pharmacie' && $p['dosage'] && !str_contains($nom, (string) $p['dosage'])) $nom .= ' ' . $p['dosage'];
+        $l = ligne_facture([
             'produit_id'    => (int) $p['id'],
-            'designation'   => $p['nom'],
+            'designation'   => mb_substr($nom, 0, 150),
             'code_barre'    => $p['code_barre'],
             'quantite'      => $qte,
             'unite'         => $p['unite'],
             'prix_unitaire' => (float) $p['prix_vente'],
             'groupe_taxe'   => $p['groupe_taxe'],
-            'taux_tva'      => $taux,
-            'montant_ttc'   => $ttc,
-            'montant_ht'    => $ht,
-            'montant_tva'   => $ttc - $ht,
-        ];
+            'montant_ttc'   => round((float) $p['prix_vente'] * $qte),
+        ]);
+        $l['_produit'] = $p;
+        $lignes[] = $l;
     }
     return $lignes;
 }
 
-function inserer_lignes(int $venteId, array $lignes): void
+/** Insère les lignes d'une facture ; renvoie les identifiants créés (même ordre). */
+function inserer_lignes(int $venteId, array $lignes): array
 {
-    $st = getDB()->prepare('INSERT INTO lignes_vente (vente_id, produit_id, designation, code_barre, quantite, unite,
-                              prix_unitaire, groupe_taxe, taux_tva, montant_ttc, montant_ht, montant_tva)
-                            VALUES (:v, :p, :d, :cb, :q, :u, :pu, :g, :t, :ttc, :ht, :tva)');
+    $st = getDB()->prepare('INSERT INTO lignes_vente (vente_id, produit_id, prestation_id, ligne_origine_id, designation, code_barre,
+                              quantite, unite, prix_unitaire, remise, groupe_taxe, taux_tva, montant_ttc, montant_ht, montant_tva, lots)
+                            VALUES (:v, :p, :pr, :o, :d, :cb, :q, :u, :pu, :r, :g, :t, :ttc, :ht, :tva, :lots)');
+    $ids = [];
     foreach ($lignes as $l) {
-        $st->execute([':v' => $venteId, ':p' => $l['produit_id'], ':d' => $l['designation'], ':cb' => $l['code_barre'],
-                      ':q' => $l['quantite'], ':u' => $l['unite'], ':pu' => $l['prix_unitaire'], ':g' => $l['groupe_taxe'],
-                      ':t' => $l['taux_tva'], ':ttc' => $l['montant_ttc'], ':ht' => $l['montant_ht'], ':tva' => $l['montant_tva']]);
+        $st->execute([':v' => $venteId, ':p' => $l['produit_id'], ':pr' => $l['prestation_id'], ':o' => $l['ligne_origine_id'],
+                      ':d' => $l['designation'], ':cb' => $l['code_barre'], ':q' => $l['quantite'], ':u' => $l['unite'],
+                      ':pu' => $l['prix_unitaire'], ':r' => $l['remise'], ':g' => $l['groupe_taxe'], ':t' => $l['taux_tva'],
+                      ':ttc' => $l['montant_ttc'], ':ht' => $l['montant_ht'], ':tva' => $l['montant_tva'], ':lots' => $l['lots']]);
+        $ids[] = (int) getDB()->lastInsertId();
     }
+    return $ids;
+}
+
+function texte_ou_null(mixed $v, int $max): ?string
+{
+    $v = trim((string) ($v ?? ''));
+    return $v === '' ? null : mb_substr($v, 0, $max);
 }
 
 // ---------------------------------------------------------------------
-//  Enregistrement d'une vente
+//  Création d'une facture (tous modules) — à appeler DANS une transaction
+// ---------------------------------------------------------------------
+
+/**
+ * @param array $e en-tête : type, module, source, source_id, vente_origine_id, client_nom/nif/tel, patient_id,
+ *                 partenaire_id, taux_couverture, prescripteur, ordonnance_ref, mode_paiement,
+ *                 operateur_paiement, reference_paiement, montant_recu, motif_avoir
+ * @return array{id:int, numero:string, lignes:list<int>, part_patient:float}
+ */
+function creer_facture(array $e, array $lignes, int $vendeurId): array
+{
+    if (!$lignes) throw new VenteException('La facture ne contient aucune ligne.');
+    $db   = getDB();
+    $type = $e['type'] ?? 'FV';
+    $tot  = ventiler_taxes($lignes);
+    $taux = !empty($e['partenaire_id']) ? max(0.0, min(100.0, (float) ($e['taux_couverture'] ?? 0))) : 0.0;
+    $pec  = round($tot['ttc'] * $taux / 100);
+    $partPatient = $tot['ttc'] - $pec;
+    $recu = $e['montant_recu'] ?? $partPatient;
+
+    $numero = prochain_numero($type);
+    $db->prepare('INSERT INTO ventes (numero, type, module, source, source_id, vente_origine_id, vendeur_id, client_nom, client_nif,
+                    client_tel, patient_id, partenaire_id, taux_couverture, part_assureur, part_patient, prescripteur, ordonnance_ref,
+                    total_ht, total_tva, total_ttc, mode_paiement, operateur_paiement, reference_paiement, montant_recu,
+                    monnaie_rendue, motif_avoir)
+                  VALUES (:n, :t, :mod, :src, :sid, :o, :v, :cn, :cnif, :ctel, :pat, :part, :taux, :pec, :pp, :presc, :ord,
+                    :ht, :tva, :ttc, :mode, :op, :ref, :recu, :rendu, :motif)')
+       ->execute([
+           ':n' => $numero, ':t' => $type, ':mod' => $e['module'] ?? 'alimentation', ':src' => $e['source'] ?? 'caisse',
+           ':sid' => $e['source_id'] ?? null, ':o' => $e['vente_origine_id'] ?? null, ':v' => $vendeurId,
+           ':cn' => texte_ou_null($e['client_nom'] ?? null, 150), ':cnif' => texte_ou_null($e['client_nif'] ?? null, 30),
+           ':ctel' => texte_ou_null($e['client_tel'] ?? null, 30), ':pat' => $e['patient_id'] ?? null,
+           ':part' => $e['partenaire_id'] ?? null, ':taux' => $taux, ':pec' => $pec, ':pp' => $partPatient,
+           ':presc' => texte_ou_null($e['prescripteur'] ?? null, 150), ':ord' => texte_ou_null($e['ordonnance_ref'] ?? null, 60),
+           ':ht' => $tot['ht'], ':tva' => $tot['tva'], ':ttc' => $tot['ttc'],
+           ':mode' => $partPatient <= 0 && $pec > 0 ? 'tiers_payant' : ($e['mode_paiement'] ?? 'especes'),
+           ':op' => $e['operateur_paiement'] ?? null, ':ref' => $e['reference_paiement'] ?? null,
+           ':recu' => $recu, ':rendu' => max(0, $recu - $partPatient),
+           ':motif' => texte_ou_null($e['motif_avoir'] ?? null, 255),
+       ]);
+    $id = (int) $db->lastInsertId();
+    $lignesIds = inserer_lignes($id, $lignes);
+    chainer_vente($id);
+    return ['id' => $id, 'numero' => $numero, 'lignes' => $lignesIds, 'part_patient' => $partPatient];
+}
+
+/** Contrôle le règlement de la part patient et renvoie les champs de paiement. */
+function valider_paiement(array $paiement, float $aPayer): array
+{
+    if ($aPayer <= 0) {
+        return ['mode_paiement' => 'tiers_payant', 'montant_recu' => 0];
+    }
+    $mode = (string) ($paiement['mode'] ?? '');
+    if (!in_array($mode, ['especes', 'mobile_money', 'carte', 'cheque'], true)) {
+        throw new VenteException('Mode de paiement invalide.');
+    }
+    if ($mode === 'especes') {
+        $recu = round((float) ($paiement['montant_recu'] ?? 0));
+        if ($recu < $aPayer) {
+            throw new VenteException('Montant reçu insuffisant : ' . money($recu) . ' pour ' . money($aPayer) . '.');
+        }
+        return ['mode_paiement' => 'especes', 'montant_recu' => $recu];
+    }
+    $operateur = texte_ou_null($paiement['operateur'] ?? null, 40);
+    if ($mode === 'mobile_money' && !$operateur) {
+        throw new VenteException('Choisissez l\'opérateur Mobile Money.');
+    }
+    return ['mode_paiement' => $mode, 'montant_recu' => $aPayer, 'operateur_paiement' => $operateur,
+            'reference_paiement' => texte_ou_null($paiement['reference'] ?? null, 60)];
+}
+
+/** Tiers payant : partenaire actif et taux appliqué (taux saisi borné, sinon taux du partenaire). */
+function tiers_payant(?int $partenaireId, mixed $taux): array
+{
+    if (!$partenaireId) return ['partenaire_id' => null, 'taux_couverture' => 0.0];
+    $st = getDB()->prepare('SELECT * FROM partenaires WHERE id = :id AND actif = 1');
+    $st->execute([':id' => $partenaireId]);
+    $p = $st->fetch();
+    if (!$p) throw new VenteException('Assurance / tiers payant introuvable ou désactivé.');
+    $t = decimal_ou_null($taux);
+    $t = $t === null ? (float) $p['taux_couverture'] : $t;
+    if ($t < 0 || $t > 100) throw new VenteException('Taux de prise en charge invalide (0 à 100 %).');
+    return ['partenaire_id' => (int) $p['id'], 'taux_couverture' => $t];
+}
+
+// ---------------------------------------------------------------------
+//  Vente au comptoir (alimentation, pharmacie)
 // ---------------------------------------------------------------------
 
 /**
  * @param array $panier   [{id, quantite}]
  * @param array $paiement {mode, montant_recu?, operateur?, reference?}
- * @param array $client   {nom?, nif?}
+ * @param array $client   {nom?, nif?, tel?}
+ * @param array $opts     module, patient_id, partenaire_id, taux, prescripteur, ordonnance_ref, ordonnance_id, ticket_id, panier_id
  * @return int id de la vente
  */
-function enregistrer_vente(array $panier, array $paiement, array $client, int $vendeurId): int
+function enregistrer_vente(array $panier, array $paiement, array $client, int $vendeurId, array $opts = []): int
 {
+    $module = ($opts['module'] ?? '') === 'pharmacie' ? 'pharmacie' : 'alimentation';
     $db = getDB();
     $db->beginTransaction();
     try {
-        $lignes = construire_lignes($panier);
+        $lignes = construire_lignes($panier, $module);
         $tot    = ventiler_taxes($lignes);
 
-        $mode = (string) ($paiement['mode'] ?? '');
-        if (!in_array($mode, ['especes', 'mobile_money', 'carte'], true)) {
-            throw new VenteException('Mode de paiement invalide.');
-        }
-        $operateur = $reference = null;
-        if ($mode === 'especes') {
-            $recu = round((float) ($paiement['montant_recu'] ?? 0));
-            if ($recu < $tot['ttc']) {
-                throw new VenteException('Montant reçu insuffisant : ' . money($recu) . ' pour ' . money($tot['ttc']) . '.');
+        $e = ['module' => $module, 'source' => $module === 'pharmacie' ? 'comptoir' : 'caisse',
+              'client_nom' => $client['nom'] ?? null, 'client_nif' => $client['nif'] ?? null, 'client_tel' => $client['tel'] ?? null];
+
+        if ($module === 'pharmacie') {
+            $patientId = (int) ($opts['patient_id'] ?? 0) ?: null;
+            if ($patientId) {
+                $st = $db->prepare('SELECT * FROM patients WHERE id = :id AND actif = 1');
+                $st->execute([':id' => $patientId]);
+                $pat = $st->fetch();
+                if (!$pat) throw new VenteException('Patient introuvable.');
+                $e['patient_id'] = $patientId;
+                $e['client_nom'] = texte_ou_null($e['client_nom'], 150) ?? nom_patient($pat);
+                $e['client_tel'] = texte_ou_null($e['client_tel'], 30) ?? $pat['telephone'];
             }
-        } else {
-            $recu      = $tot['ttc'];
-            $operateur = mb_substr(trim((string) ($paiement['operateur'] ?? '')), 0, 40) ?: null;
-            $reference = mb_substr(trim((string) ($paiement['reference'] ?? '')), 0, 60) ?: null;
-            if ($mode === 'mobile_money' && !$operateur) {
-                throw new VenteException('Choisissez l\'opérateur Mobile Money.');
+            $e += tiers_payant((int) ($opts['partenaire_id'] ?? 0) ?: null, $opts['taux'] ?? null);
+            if ($e['partenaire_id'] && !$patientId && texte_ou_null($e['client_nom'], 150) === null) {
+                throw new VenteException('Tiers payant : indiquez le patient bénéficiaire de la prise en charge.');
+            }
+            $e['prescripteur']   = $opts['prescripteur'] ?? null;
+            $e['ordonnance_ref'] = $opts['ordonnance_ref'] ?? null;
+            $sousOrdonnance = array_filter($lignes, fn($l) => !empty($l['_produit']['ordonnance_requise']));
+            if ($sousOrdonnance && texte_ou_null($e['prescripteur'], 150) === null
+                && texte_ou_null($e['ordonnance_ref'], 60) === null && empty($opts['ordonnance_id'])) {
+                $noms = implode(', ', array_map(fn($l) => $l['designation'], $sousOrdonnance));
+                throw new VenteException("Ordonnance obligatoire pour : $noms. Renseignez le prescripteur ou le n° d'ordonnance.");
             }
         }
 
-        $numero = prochain_numero('FV');
-        $db->prepare('INSERT INTO ventes (numero, type, vendeur_id, client_nom, client_nif, total_ht, total_tva, total_ttc,
-                        mode_paiement, operateur_paiement, reference_paiement, montant_recu, monnaie_rendue)
-                      VALUES (:n, "FV", :v, :cn, :cnif, :ht, :tva, :ttc, :m, :op, :ref, :recu, :rendu)')
-           ->execute([
-               ':n' => $numero, ':v' => $vendeurId,
-               ':cn'   => mb_substr(trim((string) ($client['nom'] ?? '')), 0, 150) ?: null,
-               ':cnif' => mb_substr(trim((string) ($client['nif'] ?? '')), 0, 30) ?: null,
-               ':ht' => $tot['ht'], ':tva' => $tot['tva'], ':ttc' => $tot['ttc'],
-               ':m' => $mode, ':op' => $operateur, ':ref' => $reference,
-               ':recu' => $recu, ':rendu' => $recu - $tot['ttc'],
-           ]);
-        $venteId = (int) $db->lastInsertId();
+        $pec = !empty($e['partenaire_id']) ? round($tot['ttc'] * (float) $e['taux_couverture'] / 100) : 0;
+        $e += valider_paiement($paiement, $tot['ttc'] - $pec);
 
-        inserer_lignes($venteId, $lignes);
-        foreach ($lignes as $l) {
-            mouvement_stock($l['produit_id'], 'vente', -$l['quantite'], $numero, null, $vendeurId);
+        $produits = array_column($lignes, '_produit');
+        $f = creer_facture($e, array_map(fn($l) => array_diff_key($l, ['_produit' => 1]), $lignes), $vendeurId);
+
+        // Sorties de stock : lots FEFO (pharmacie) ou mouvement simple
+        foreach ($lignes as $i => $l) {
+            $p = $produits[$i];
+            if ($module === 'pharmacie' && $p['gere_par_lot']) {
+                $lots = prelever_lots($p, (float) $l['quantite'], $f['numero'], $vendeurId);
+                $db->prepare('UPDATE lignes_vente SET lots = :l WHERE id = :id')
+                   ->execute([':l' => $lots ? json_encode($lots) : null, ':id' => $f['lignes'][$i]]);
+            } else {
+                mouvement_stock((int) $l['produit_id'], 'vente', -$l['quantite'], $f['numero'], null, $vendeurId);
+            }
+        }
+
+        // Ordonnance de la clinique dispensée, ticket de file clos, panier en attente repris
+        if (!empty($opts['ordonnance_id'])) {
+            marquer_ordonnance_dispensee((int) $opts['ordonnance_id'], $f['id'], $lignes);
+        }
+        if (!empty($opts['ticket_id'])) {
+            $db->prepare("UPDATE files_tickets SET vente_id = :v, statut = 'termine', termine_at = NOW() WHERE id = :t")
+               ->execute([':v' => $f['id'], ':t' => (int) $opts['ticket_id']]);
+        }
+        if (!empty($opts['panier_id'])) {
+            $db->prepare("UPDATE paniers_attente SET statut = 'repris' WHERE id = :p")->execute([':p' => (int) $opts['panier_id']]);
         }
         $db->commit();
-        return $venteId;
+        return $f['id'];
     } catch (Throwable $t) {
         if ($db->inTransaction()) $db->rollBack();
         throw $t;
     }
+}
+
+/** Met à jour les quantités délivrées d'une ordonnance (statut partielle / dispensée). */
+function marquer_ordonnance_dispensee(int $ordonnanceId, int $venteId, array $lignes): void
+{
+    $db = getDB();
+    $vendu = [];
+    foreach ($lignes as $l) $vendu[(int) $l['produit_id']] = ($vendu[(int) $l['produit_id']] ?? 0) + (float) $l['quantite'];
+    $st = $db->prepare('SELECT * FROM ordonnance_lignes WHERE ordonnance_id = :o');
+    $st->execute([':o' => $ordonnanceId]);
+    $complet = true;
+    foreach ($st->fetchAll() as $ol) {
+        $manque = (int) $ol['quantite'] - (int) $ol['quantite_delivree'];
+        $q = $ol['produit_id'] ? (int) min($manque, $vendu[(int) $ol['produit_id']] ?? 0) : 0;
+        if ($q > 0) {
+            $db->prepare('UPDATE ordonnance_lignes SET quantite_delivree = quantite_delivree + :q WHERE id = :id')
+               ->execute([':q' => $q, ':id' => $ol['id']]);
+            $vendu[(int) $ol['produit_id']] -= $q;
+        }
+        if ($manque - max(0, $q) > 0) $complet = false;
+    }
+    $db->prepare('UPDATE ordonnances SET statut = :s, vente_id = :v WHERE id = :id')
+       ->execute([':s' => $complet ? 'dispensee' : 'partielle', ':v' => $venteId, ':id' => $ordonnanceId]);
 }
 
 // ---------------------------------------------------------------------
@@ -255,13 +477,20 @@ function enregistrer_vente(array $panier, array $paiement, array $client, int $v
 function charger_vente(int $id): ?array
 {
     $db = getDB();
-    $st = $db->prepare('SELECT v.*, CONCAT(u.prenom, " ", u.nom) AS vendeur, o.numero AS numero_origine,
-                               o.dgi_code AS dgi_code_origine, a.numero AS numero_avoir
+    $st = $db->prepare("SELECT v.*, CONCAT(u.prenom, ' ', u.nom) AS vendeur,
+                               o.numero AS numero_origine, o.dgi_code AS dgi_code_origine, o.dgi_nim AS dgi_nim_origine,
+                               o.dgi_cpt_type AS dgi_cpt_type_origine, o.dgi_cpt_total AS dgi_cpt_total_origine,
+                               o.certif_canal AS canal_origine, o.statut_dgi AS statut_dgi_origine,
+                               a.numero AS numero_avoir,
+                               TRIM(CONCAT(UPPER(p.nom), ' ', COALESCE(p.prenom, ''))) AS patient_nom, p.numero AS patient_numero,
+                               p.telephone AS patient_tel, p.adresse AS patient_adresse, pa.nom AS partenaire_nom
                         FROM ventes v
                         JOIN utilisateurs u ON u.id = v.vendeur_id
                         LEFT JOIN ventes o ON o.id = v.vente_origine_id
                         LEFT JOIN ventes a ON a.id = v.avoir_id
-                        WHERE v.id = :id');
+                        LEFT JOIN patients p ON p.id = v.patient_id
+                        LEFT JOIN partenaires pa ON pa.id = v.partenaire_id
+                        WHERE v.id = :id");
     $st->execute([':id' => $id]);
     $v = $st->fetch();
     if (!$v) return null;
@@ -273,78 +502,89 @@ function charger_vente(int $id): ?array
 }
 
 // ---------------------------------------------------------------------
-//  Certification DGI
+//  Certification
 // ---------------------------------------------------------------------
 
-/** Construit la facture au format attendu par l'API de certification. */
-function facture_dgi(array $v): array
+/** Canal à utiliser : un avoir suit le canal de sa facture d'origine. */
+function canal_pour(array $v): string
 {
-    $f = [
-        'nif'       => (string) param('nif', ''),
-        'type'      => $v['type'],
-        'reference' => $v['numero'],
-        'operator'  => ['id' => (string) $v['vendeur_id'], 'name' => $v['vendeur']],
-        'client'    => ['name' => $v['client_nom'] ?: null, 'nif' => $v['client_nif'] ?: null],
-        'items'     => array_map(fn($l) => [
-            'code'     => $l['code_barre'],
-            'name'     => $l['designation'],
-            'price'    => (float) $l['prix_unitaire'],
-            'quantity' => (float) $l['quantite'],
-            'taxGroup' => $l['groupe_taxe'],
-        ], $v['lignes']),
-        'payment'   => [['name' => $v['mode_paiement'], 'amount' => (float) $v['total_ttc']]],
-    ];
-    if ($v['type'] === 'FA') {
-        $f['originalInvoiceCode'] = $v['dgi_code_origine'];
-    }
-    return $f;
+    if ($v['type'] === 'FA' && !empty($v['canal_origine'])) return $v['canal_origine'];
+    return certif_canal();
 }
 
 /**
- * Certifie une vente auprès de la DGI (ou du simulateur).
- * Une vente non certifiée reste enregistrée « en attente » et peut être relancée.
+ * Certifie une facture par le canal configuré (MCF ou API DGI, réel ou simulé).
+ * Une facture non certifiée reste enregistrée « en attente / échec » et peut être relancée.
  */
 function certifier_vente(int $id): array
 {
     $v = charger_vente($id);
-    if (!$v) throw new VenteException('Vente introuvable.');
+    if (!$v) throw new VenteException('Facture introuvable.');
     if ($v['statut_dgi'] === 'certifiee') return $v;
 
-    $db = getDB();
-    $res = DgiClient::depuisParametres()->certifier(facture_dgi($v));
+    $db    = getDB();
+    $canal = canal_pour($v);
+    $echec = function (string $msg) use ($db, $id): array {
+        $db->prepare('UPDATE ventes SET statut_dgi = "echec", dgi_message = :m, dgi_tentatives = dgi_tentatives + 1 WHERE id = :id')
+           ->execute([':m' => mb_substr($msg, 0, 255), ':id' => $id]);
+        return charger_vente($id);
+    };
+    if ($v['type'] === 'FA' && $v['statut_dgi_origine'] !== 'certifiee') {
+        return $echec('Facture d\'origine non certifiée : certifiez-la d\'abord.');
+    }
+    if (certif_production() && canal_simule($canal) && $v['type'] === 'FV') {
+        return $echec('Environnement de PRODUCTION : canal simulé interdit (configurez le MCF ou l\'API DGI).');
+    }
+
+    $t0  = microtime(true);
+    $res = certifier_par_canal($canal, $v);
+    journaliser_certification($v, $canal, $res, (int) round((microtime(true) - $t0) * 1000));
 
     if ($res['ok']) {
         $d = $res['data'];
-        $db->prepare('UPDATE ventes SET statut_dgi = "certifiee", dgi_uid = :uid, dgi_code = :c, dgi_nim = :nim,
-                        dgi_compteurs = :k, dgi_date = :d, dgi_qr = :qr, dgi_signature = :s, dgi_message = NULL,
-                        dgi_tentatives = dgi_tentatives + 1 WHERE id = :id')
-           ->execute([':uid' => $d['uid'], ':c' => $d['codeDGI'], ':nim' => $d['nim'], ':k' => $d['counters'],
-                      ':d' => $d['dateTime'], ':qr' => $d['qrCode'], ':s' => $d['signature'], ':id' => $id]);
-    } else {
-        $db->prepare('UPDATE ventes SET statut_dgi = "echec", dgi_message = :m, dgi_tentatives = dgi_tentatives + 1 WHERE id = :id')
-           ->execute([':m' => mb_substr((string) $res['message'], 0, 255), ':id' => $id]);
-        audit('dgi_echec', $v['numero'] . ' : ' . $res['message']);
+        $db->prepare('UPDATE ventes SET statut_dgi = "certifiee", certif_canal = :canal, dgi_uid = :uid, dgi_code = :c, dgi_nim = :nim,
+                        dgi_compteurs = :k, dgi_cpt_type = :kt, dgi_cpt_total = :ktot, dgi_date = :d, dgi_qr = :qr,
+                        dgi_signature = :s, dgi_message = NULL, dgi_tentatives = dgi_tentatives + 1 WHERE id = :id')
+           ->execute([':canal' => $canal, ':uid' => $d['uid'], ':c' => $d['code'], ':nim' => $d['nim'], ':k' => $d['compteurs'],
+                      ':kt' => $d['cpt_type'], ':ktot' => $d['cpt_total'], ':d' => $d['date'], ':qr' => $d['qr'],
+                      ':s' => $d['signature'], ':id' => $id]);
+        return charger_vente($id);
     }
-    return charger_vente($id);
+    audit('certification_echec', $v['numero'] . ' (' . $canal . ') : ' . $res['message']);
+    return $echec((string) $res['message']);
 }
 
-/** Relance la certification de toutes les factures en attente / en échec. */
+/** Relance la certification des factures en attente / en échec (ordre d'émission). */
 function certifier_en_attente(int $max = 50): array
 {
     $ids = getDB()->query('SELECT id FROM ventes WHERE statut_dgi <> "certifiee" ORDER BY id LIMIT ' . (int) $max)
                   ->fetchAll(PDO::FETCH_COLUMN);
     $ok = 0;
     foreach ($ids as $id) {
-        // Un avoir ne peut être certifié qu'après sa facture d'origine : l'ordre par id le garantit.
         if (certifier_vente((int) $id)['statut_dgi'] === 'certifiee') $ok++;
     }
     return ['total' => count($ids), 'certifiees' => $ok];
 }
 
 // ---------------------------------------------------------------------
-//  Avoir (annulation d'une facture certifiée)
+//  Avoir (annulation totale ou partielle d'une facture certifiée)
 // ---------------------------------------------------------------------
-function creer_avoir(int $venteId, string $motif, int $userId): int
+
+/** Lignes d'une FV pas encore annulées par un avoir. */
+function lignes_annulables(int $venteId): array
+{
+    $st = getDB()->prepare('SELECT l.* FROM lignes_vente l
+                            WHERE l.vente_id = :id AND NOT EXISTS (SELECT 1 FROM lignes_vente a WHERE a.ligne_origine_id = l.id)
+                            ORDER BY l.id');
+    $st->execute([':id' => $venteId]);
+    return $st->fetchAll();
+}
+
+/**
+ * @param ?array $ligneIds lignes de la FV à annuler (null = toutes les lignes restantes)
+ * @return int id de l'avoir
+ */
+function creer_avoir(int $venteId, string $motif, int $userId, ?array $ligneIds = null): int
 {
     $motif = trim($motif);
     if (mb_strlen($motif) < 3) throw new VenteException('Indiquez le motif de l\'annulation.');
@@ -355,35 +595,118 @@ function creer_avoir(int $venteId, string $motif, int $userId): int
         $st = $db->prepare('SELECT * FROM ventes WHERE id = :id FOR UPDATE');
         $st->execute([':id' => $venteId]);
         $v = $st->fetch();
-        if (!$v || $v['type'] !== 'FV')          throw new VenteException('Seule une facture de vente peut être annulée.');
-        if ($v['avoir_id'])                      throw new VenteException('Cette facture est déjà annulée par un avoir.');
-        if ($v['statut_dgi'] !== 'certifiee')    throw new VenteException('Certifiez d\'abord la facture avant de l\'annuler.');
+        if (!$v || $v['type'] !== 'FV')       throw new VenteException('Seule une facture de vente peut être annulée.');
+        if ($v['avoir_id'])                   throw new VenteException('Cette facture est déjà entièrement annulée.');
+        if ($v['statut_dgi'] !== 'certifiee') throw new VenteException('Certifiez d\'abord la facture avant de l\'annuler.');
 
-        $st = $db->prepare('SELECT * FROM lignes_vente WHERE vente_id = :id');
-        $st->execute([':id' => $venteId]);
-        $lignes = $st->fetchAll();
+        $restantes = lignes_annulables($venteId);
+        $voulues   = $ligneIds === null ? null : array_map('intval', $ligneIds);
+        $choisies  = $voulues === null ? $restantes
+                   : array_values(array_filter($restantes, fn($l) => in_array((int) $l['id'], $voulues, true)));
+        if (!$choisies) throw new VenteException('Aucune ligne à annuler (déjà annulée ?).');
 
-        $numero = prochain_numero('FA');
-        $db->prepare('INSERT INTO ventes (numero, type, vente_origine_id, vendeur_id, client_nom, client_nif, total_ht, total_tva,
-                        total_ttc, mode_paiement, operateur_paiement, montant_recu, monnaie_rendue, motif_avoir)
-                      VALUES (:n, "FA", :o, :u, :cn, :cnif, :ht, :tva, :ttc, :m, :op, :ttc2, 0, :motif)')
-           ->execute([':n' => $numero, ':o' => $venteId, ':u' => $userId, ':cn' => $v['client_nom'], ':cnif' => $v['client_nif'],
-                      ':ht' => $v['total_ht'], ':tva' => $v['total_tva'], ':ttc' => $v['total_ttc'], ':m' => $v['mode_paiement'],
-                      ':op' => $v['operateur_paiement'], ':ttc2' => $v['total_ttc'], ':motif' => mb_substr($motif, 0, 255)]);
-        $avoirId = (int) $db->lastInsertId();
-        inserer_lignes($avoirId, $lignes);
+        $lignes = array_map(fn($l) => ligne_facture([
+            'produit_id' => $l['produit_id'], 'prestation_id' => $l['prestation_id'], 'ligne_origine_id' => (int) $l['id'],
+            'designation' => $l['designation'], 'code_barre' => $l['code_barre'], 'quantite' => $l['quantite'],
+            'unite' => $l['unite'], 'prix_unitaire' => $l['prix_unitaire'], 'remise' => $l['remise'],
+            'groupe_taxe' => $l['groupe_taxe'], 'taux_tva' => $l['taux_tva'], 'montant_ttc' => $l['montant_ttc'], 'lots' => $l['lots'],
+        ]), $choisies);
 
-        $db->prepare('UPDATE ventes SET avoir_id = :a, motif_avoir = :m WHERE id = :id')
-           ->execute([':a' => $avoirId, ':m' => mb_substr($motif, 0, 255), ':id' => $venteId]);
-        foreach ($lignes as $l) {
-            mouvement_stock((int) $l['produit_id'], 'retour', (float) $l['quantite'], $numero, 'Avoir sur ' . $v['numero'], $userId);
+        $f = creer_facture([
+            'type' => 'FA', 'module' => $v['module'], 'source' => $v['source'], 'source_id' => $v['source_id'],
+            'vente_origine_id' => $venteId, 'client_nom' => $v['client_nom'], 'client_nif' => $v['client_nif'],
+            'client_tel' => $v['client_tel'], 'patient_id' => $v['patient_id'], 'partenaire_id' => $v['partenaire_id'],
+            'taux_couverture' => $v['taux_couverture'], 'prescripteur' => $v['prescripteur'], 'ordonnance_ref' => $v['ordonnance_ref'],
+            'mode_paiement' => $v['mode_paiement'], 'operateur_paiement' => $v['operateur_paiement'], 'motif_avoir' => $motif,
+        ], $lignes, $userId);
+
+        $complet = count($choisies) === count($restantes);
+        $db->prepare('UPDATE ventes SET avoir_id = IF(:c = 1, :a, avoir_id), motif_avoir = :m WHERE id = :id')
+           ->execute([':c' => $complet ? 1 : 0, ':a' => $f['id'], ':m' => mb_substr($motif, 0, 255), ':id' => $venteId]);
+
+        foreach ($choisies as $l) {
+            if ($l['produit_id']) {
+                restituer_lots((int) $l['produit_id'], (float) $l['quantite'], $l['lots'], $f['numero'], 'Avoir sur ' . $v['numero'], $userId);
+            }
+            if ($l['prestation_id']) {
+                $db->prepare("UPDATE prestations SET statut = 'annulee', avoir_id = :a WHERE id = :p")
+                   ->execute([':a' => $f['id'], ':p' => $l['prestation_id']]);
+            }
         }
         $db->commit();
     } catch (Throwable $t) {
         if ($db->inTransaction()) $db->rollBack();
         throw $t;
     }
-    audit('avoir', "$numero annule {$v['numero']} : $motif");
-    certifier_vente($avoirId);
-    return $avoirId;
+    audit('avoir', "{$f['numero']} " . ($complet ? 'annule' : 'annule partiellement') . " {$v['numero']} : $motif");
+    certifier_vente($f['id']);
+    return $f['id'];
+}
+
+// ---------------------------------------------------------------------
+//  Inaltérabilité : chaînage SHA-256 des factures dans l'ordre d'émission
+// ---------------------------------------------------------------------
+
+/** Données figées d'une facture entrant dans l'empreinte. */
+function contenu_empreinte(array $v, array $lignes, int $rang, string $precedente): string
+{
+    $n2 = fn($x) => number_format((float) $x, 2, '.', '');
+    $parts = [$rang, $v['numero'], $v['type'], $v['module'], $v['vendeur_id'], $v['vente_origine_id'] ?? '',
+              $n2($v['total_ht']), $n2($v['total_tva']), $n2($v['total_ttc']), $n2($v['part_assureur']),
+              $v['patient_id'] ?? '', $v['partenaire_id'] ?? ''];
+    foreach ($lignes as $l) {
+        $parts[] = implode('~', [$l['designation'], number_format((float) $l['quantite'], 3, '.', ''),
+                                 $n2($l['prix_unitaire']), $l['groupe_taxe'], $n2($l['montant_ttc'])]);
+    }
+    $parts[] = $precedente;
+    return implode('|', $parts);
+}
+
+/** Calcule et enregistre l'empreinte d'une facture (dans la transaction de création). */
+function chainer_vente(int $id): void
+{
+    $db = getDB();
+    $db->exec("INSERT IGNORE INTO sequences (nom, valeur) VALUES ('CHAINE', 0)");
+    $rang = (int) $db->query("SELECT valeur FROM sequences WHERE nom = 'CHAINE' FOR UPDATE")->fetchColumn() + 1;
+    $db->prepare("UPDATE sequences SET valeur = :v WHERE nom = 'CHAINE'")->execute([':v' => $rang]);
+    $prec = (string) ($db->query('SELECT empreinte FROM ventes WHERE rang_chaine = ' . ($rang - 1))->fetchColumn() ?: str_repeat('0', 64));
+
+    $st = $db->prepare('SELECT * FROM ventes WHERE id = :id');
+    $st->execute([':id' => $id]);
+    $v = $st->fetch();
+    $st = $db->prepare('SELECT * FROM lignes_vente WHERE vente_id = :id ORDER BY id');
+    $st->execute([':id' => $id]);
+    $hash = hash('sha256', contenu_empreinte($v, $st->fetchAll(), $rang, $prec));
+    $db->prepare('UPDATE ventes SET rang_chaine = :r, empreinte_prec = :p, empreinte = :h WHERE id = :id')
+       ->execute([':r' => $rang, ':p' => $prec, ':h' => $hash, ':id' => $id]);
+}
+
+/**
+ * Vérifie toute la chaîne : chaque facture doit avoir l'empreinte recalculée
+ * attendue et pointer sur la précédente. Toute modification en base est détectée.
+ * @return array{total:int, ok:bool, erreurs:list<string>}
+ */
+function verifier_chaine(): array
+{
+    $db = getDB();
+    $lignesPar = [];
+    foreach ($db->query('SELECT * FROM lignes_vente ORDER BY vente_id, id') as $l) {
+        $lignesPar[(int) $l['vente_id']][] = $l;
+    }
+    $erreurs = [];
+    $prec = str_repeat('0', 64);
+    $attendu = 1;
+    $n = 0;
+    foreach ($db->query('SELECT * FROM ventes ORDER BY rang_chaine IS NULL, rang_chaine') as $v) {
+        $n++;
+        if ($v['rang_chaine'] === null) { $erreurs[] = "{$v['numero']} : facture non chaînée."; continue; }
+        if ((int) $v['rang_chaine'] !== $attendu) $erreurs[] = "Rupture de séquence avant {$v['numero']} (rang {$v['rang_chaine']}, attendu $attendu).";
+        if ($v['empreinte_prec'] !== $prec) $erreurs[] = "{$v['numero']} : lien vers la facture précédente invalide.";
+        $calc = hash('sha256', contenu_empreinte($v, $lignesPar[(int) $v['id']] ?? [], (int) $v['rang_chaine'], (string) $v['empreinte_prec']));
+        if (!hash_equals((string) $v['empreinte'], $calc)) $erreurs[] = "{$v['numero']} : contenu modifié après émission (empreinte invalide).";
+        $prec = (string) $v['empreinte'];
+        $attendu = (int) $v['rang_chaine'] + 1;
+        if (count($erreurs) > 200) break;
+    }
+    return ['total' => $n, 'ok' => !$erreurs, 'erreurs' => $erreurs];
 }

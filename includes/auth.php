@@ -1,7 +1,7 @@
 <?php
 /**
  * Authentification et contrôle d'accès.
- * Deux profils : « admin » (paramétrage complet) et « vendeur » (caisse uniquement).
+ * Rôles et permissions : voir includes/roles.php.
  */
 declare(strict_types=1);
 
@@ -47,6 +47,7 @@ function utilisateur(): ?array
         'nom'    => $_SESSION['nom'] ?? '',
         'prenom' => $_SESSION['prenom'] ?? '',
         'role'   => $_SESSION['role'] ?? '',
+        'guichet'=> $_SESSION['guichet'] ?? null,
     ];
 }
 
@@ -68,7 +69,7 @@ function exiger_role(string ...$roles): array
     }
     if ($u['role'] !== 'admin' && !in_array($u['role'], $roles, true)) {
         if (requete_json()) json_reponse(['ok' => false, 'message' => 'Accès refusé.'], 403);
-        rediriger('caisse/index.php');
+        rediriger(page_accueil($u['role']));
     }
     return $u;
 }
@@ -80,16 +81,12 @@ function connecter(array $user): void
     $_SESSION['nom']    = $user['nom'];
     $_SESSION['prenom'] = $user['prenom'];
     $_SESSION['role']   = $user['role'];
+    $_SESSION['guichet']= $user['guichet'] ?? null;
     $_SESSION['vu']     = time();
     getDB()->prepare('UPDATE utilisateurs SET derniere_connexion = NOW() WHERE id = :id')
            ->execute([':id' => $user['id']]);
     effacer_echecs();
     audit('connexion', $user['username'] . ' (' . $user['role'] . ')');
-}
-
-function page_accueil(string $role): string
-{
-    return $role === 'admin' ? 'admin/index.php' : 'caisse/index.php';
 }
 
 // ---------------------------------------------------------------------

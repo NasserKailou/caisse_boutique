@@ -8,7 +8,7 @@
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
 require_once __DIR__ . '/../includes/barcode.php';
-exiger_role('admin');
+exiger_perm('admin');
 $db = getDB();
 
 $cat   = (int) ($_GET['categorie'] ?? 0);
@@ -16,14 +16,14 @@ $poids = max(0.005, min(99.999, (float) str_replace(',', '.', (string) ($_GET['p
 $ids   = array_map('intval', (array) ($_GET['p'] ?? []));
 $prefixe = explode(',', (string) param('ean_poids_prefixes', '20'))[0] ?: '20';
 
-$sql = 'SELECT p.*, c.nom categorie FROM produits p LEFT JOIN categories c ON c.id = p.categorie_id WHERE p.actif = 1';
+$sql = 'SELECT p.*, c.nom categorie FROM produits p LEFT JOIN categories c ON c.id = p.categorie_id WHERE p.actif = 1 AND p.module = \'alimentation\'';
 $args = [];
 if ($cat) { $sql .= ' AND p.categorie_id = ?'; $args[] = $cat; }
 if ($ids) { $sql .= ' AND p.id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')'; $args = array_merge($args, $ids); }
 $st = $db->prepare($sql . ' ORDER BY c.nom, p.nom');
 $st->execute($args);
 $produits = $st->fetchAll();
-$categories = $db->query('SELECT id, nom FROM categories ORDER BY nom')->fetchAll();
+$categories = $db->query("SELECT id, nom FROM categories WHERE module = 'alimentation' ORDER BY nom")->fetchAll();
 
 layout_debut('Étiquettes code-barres', 'etiquettes', '<button class="btn btn-primary" onclick="window.print()"><i class="bi bi-printer me-1" aria-hidden="true"></i>Imprimer la planche</button>');
 ?>

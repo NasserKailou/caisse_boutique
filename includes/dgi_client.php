@@ -20,14 +20,12 @@ final class DgiClient
         private int $timeout = 10,
     ) {}
 
-    public static function depuisParametres(): self
+    /** emcf = API réelle de la DGI (HTTP) ; emcf_sim = simulateur intégré (appel direct). */
+    public static function pourCanal(string $canal): self
     {
-        return new self(
-            (string) param('dgi_mode', 'local'),
-            (string) param('dgi_url', ''),
-            (string) param('dgi_jeton', ''),
-            (int) param('dgi_timeout', '10'),
-        );
+        return $canal === 'emcf'
+            ? new self('http', (string) param('dgi_url', ''), (string) param('dgi_jeton', ''), (int) param('dgi_timeout', '10'))
+            : new self('local', '', (string) param('dgi_sim_jeton', ''), 10);
     }
 
     /** @return array{0:int,1:array} [code HTTP, réponse] */
@@ -79,14 +77,16 @@ final class DgiClient
     {
         [$code, $rep] = $this->requete('POST', 'invoice', $facture);
         if ($code !== 200 || empty($rep['uid'])) {
-            return ['ok' => false, 'message' => $rep['errorDesc'] ?? ('Erreur HTTP ' . $code)];
+            return ['ok' => false, 'delai' => $code === 0 || $code >= 500,
+                    'message' => $rep['errorDesc'] ?? ('Erreur HTTP ' . $code), 'brut' => json_encode($rep, JSON_UNESCAPED_UNICODE)];
         }
         $uid = $rep['uid'];
 
         [$code, $conf] = $this->requete('PUT', "invoice/$uid/confirm");
         if ($code !== 200 || empty($conf['codeDGI'])) {
             $this->requete('PUT', "invoice/$uid/cancel");     // libère la demande
-            return ['ok' => false, 'message' => $conf['errorDesc'] ?? ('Confirmation refusée (HTTP ' . $code . ')')];
+            return ['ok' => false, 'delai' => $code === 0 || $code >= 500,
+                    'message' => $conf['errorDesc'] ?? ('Confirmation refusée (HTTP ' . $code . ')'), 'brut' => json_encode($conf, JSON_UNESCAPED_UNICODE)];
         }
         return ['ok' => true, 'data' => $conf];
     }

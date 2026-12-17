@@ -6,7 +6,7 @@
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
-$moi = exiger_role('admin');
+$moi = exiger_perm('admin');
 $db  = getDB();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -15,7 +15,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $nom    = mb_substr(trim((string) ($_POST['nom'] ?? '')), 0, 100);
     $prenom = mb_substr(trim((string) ($_POST['prenom'] ?? '')), 0, 100);
     $login  = mb_strtolower(trim((string) ($_POST['username'] ?? '')));
-    $role   = ($_POST['role'] ?? '') === 'admin' ? 'admin' : 'vendeur';
+    $role   = array_key_exists($_POST['role'] ?? '', ROLES) ? $_POST['role'] : 'vendeur';
+    $guichet = mb_substr(trim((string) ($_POST['guichet'] ?? '')), 0, 30) ?: null;
     $mdp    = (string) ($_POST['password'] ?? '');
     $pin    = trim((string) ($_POST['pin'] ?? ''));
     $actif  = isset($_POST['actif']) ? 1 : 0;
@@ -29,7 +30,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // autorisé (comptes de test) mais signalé
         flash('Code PIN très courant : pensez à le changer en production.', 'warning');
     }
-    if (!$id && $role === 'vendeur' && $pin === '')            $erreurs[] = 'Un vendeur doit avoir un code PIN pour se connecter à la caisse.';
+    if (!$id && $role !== 'admin' && $pin === '')             $erreurs[] = 'Un compte du personnel doit avoir un code PIN (connexion rapide « Personnel »).';
     if ($id === $moi['id'] && (!$actif || $role !== 'admin'))  $erreurs[] = 'Vous ne pouvez pas désactiver ni rétrograder votre propre compte.';
     if ($id && ($role !== 'admin' || !$actif)) {
         $st = $db->prepare("SELECT COUNT(*) FROM utilisateurs WHERE role = 'admin' AND actif = 1 AND id <> ?");
@@ -45,15 +46,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     try {
         if ($id) {
-            $db->prepare('UPDATE utilisateurs SET nom = ?, prenom = ?, username = ?, role = ?, actif = ? WHERE id = ?')->execute([$nom, $prenom, $login, $role, $actif, $id]);
+            $db->prepare('UPDATE utilisateurs SET nom = ?, prenom = ?, username = ?, role = ?, guichet = ?, actif = ? WHERE id = ?')->execute([$nom, $prenom, $login, $role, $guichet, $actif, $id]);
             if ($mdp !== '') $db->prepare('UPDATE utilisateurs SET password = ? WHERE id = ?')->execute([password_hash($mdp, PASSWORD_DEFAULT), $id]);
             if ($pin !== '') $db->prepare('UPDATE utilisateurs SET pin = ? WHERE id = ?')->execute([password_hash($pin, PASSWORD_DEFAULT), $id]);
             if (isset($_POST['retirer_pin'])) $db->prepare('UPDATE utilisateurs SET pin = NULL WHERE id = ?')->execute([$id]);
             audit('utilisateur_modif', "$login ($role)" . ($mdp !== '' ? ' + mot de passe' : '') . ($pin !== '' ? ' + PIN' : ''));
             flash("Compte « $login » mis à jour.");
         } else {
-            $db->prepare('INSERT INTO utilisateurs (nom, prenom, username, password, pin, role, actif) VALUES (?, ?, ?, ?, ?, ?, ?)')
-               ->execute([$nom, $prenom, $login, password_hash($mdp, PASSWORD_DEFAULT), $pin !== '' ? password_hash($pin, PASSWORD_DEFAULT) : null, $role, $actif]);
+            $db->prepare('INSERT INTO utilisateurs (nom, prenom, username, password, pin, role, guichet, actif) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+               ->execute([$nom, $prenom, $login, password_hash($mdp, PASSWORD_DEFAULT), $pin !== '' ? password_hash($pin, PASSWORD_DEFAULT) : null, $role, $guichet, $actif]);
             audit('utilisateur_creation', "$login ($role)");
             flash("Compte « $login » créé.");
         }
@@ -65,14 +66,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $edit = isset($_GET['edit']) ? (int) $_GET['edit'] : null;
-$f = ['id' => 0, 'nom' => '', 'prenom' => '', 'username' => '', 'role' => 'vendeur', 'actif' => 1, 'pin' => null];
+$f = ['id' => 0, 'nom' => '', 'prenom' => '', 'username' => '', 'role' => 'vendeur', 'guichet' => null, 'actif' => 1, 'pin' => null];
 if ($edit) {
     $st = $db->prepare('SELECT * FROM utilisateurs WHERE id = ?');
     $st->execute([$edit]);
     $f = $st->fetch() ?: $f;
 }
 $users = $db->query("SELECT u.*, (SELECT COUNT(*) FROM ventes v WHERE v.vendeur_id = u.id AND DATE(v.created_at) = CURDATE()) ventes_jour
-                     FROM utilisateurs u ORDER BY u.role, u.prenom")->fetchAll();
+                     FROM utilisateurs u ORDER BY FIELD(u.role, 'admin', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), u.prenom")->fetchAll();
 
 layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?edit=0"><i class="bi bi-person-plus me-1" aria-hidden="true"></i>Nouvel utilisateur</a>');
 ?>
@@ -81,13 +82,13 @@ layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?
         <section class="carte">
             <div class="carte-tete"><h2><?= count($users) ?> compte(s)</h2></div>
             <div class="table-responsive"><table class="table table-hover align-middle">
-                <thead><tr><th>Nom</th><th>Identifiant</th><th>Profil</th><th>Connexion caisse</th><th>Dernière connexion</th><th class="num">Ventes du jour</th><th></th></tr></thead>
+                <thead><tr><th>Nom</th><th>Identifiant</th><th>Profil</th><th>Connexion</th><th>Dernière connexion</th><th class="num">Ventes du jour</th><th></th></tr></thead>
                 <tbody>
                 <?php foreach ($users as $x): ?>
                     <tr class="<?= $x['actif'] ? '' : 'text-secondary' ?>">
                         <td class="fw-semibold"><?= e($x['prenom'] . ' ' . $x['nom']) ?><?= $x['id'] == $moi['id'] ? ' <span class="pastille pastille-neutre">vous</span>' : '' ?></td>
                         <td class="mono"><?= e($x['username']) ?></td>
-                        <td><?= $x['role'] === 'admin' ? '<span class="pastille pastille-attente">Administrateur</span>' : '<span class="pastille pastille-ok">Vendeur</span>' ?>
+                        <td><span class="pastille <?= $x['role'] === 'admin' ? 'pastille-attente' : 'pastille-ok' ?>"><?= e(role_libelle($x['role'])) ?></span><?= $x['guichet'] ? ' <span class="small text-secondary">' . e($x['guichet']) . '</span>' : '' ?>
                             <?= $x['actif'] ? '' : '<span class="pastille pastille-ko">Désactivé</span>' ?></td>
                         <td><?= $x['pin'] ? '<i class="bi bi-grid-3x3-gap-fill text-success" aria-hidden="true"></i> PIN' : '<span class="text-secondary">mot de passe</span>' ?></td>
                         <td class="small"><?= e(fmt_date($x['derniere_connexion'])) ?></td>
@@ -106,15 +107,16 @@ layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?
             <div class="carte-tete"><h2><?= $f['id'] ? 'Modifier ' . e($f['username']) : 'Nouvel utilisateur' ?></h2><a class="ms-auto btn btn-sm btn-outline-secondary" href="?">Fermer</a></div>
             <div class="carte-corps">
                 <?= csrf_field() ?><input type="hidden" name="id" value="<?= (int) $f['id'] ?>">
-                <fieldset class="mb-3">
-                    <legend class="form-label">Profil</legend>
-                    <div class="row g-2">
-                        <div class="col-6"><input type="radio" class="btn-check" name="role" id="r-vendeur" value="vendeur" <?= $f['role'] === 'vendeur' ? 'checked' : '' ?>>
-                            <label class="btn btn-outline-primary w-100 py-3" for="r-vendeur"><i class="bi bi-display d-block fs-4" aria-hidden="true"></i>Vendeur<div class="small fw-normal">Caisse uniquement</div></label></div>
-                        <div class="col-6"><input type="radio" class="btn-check" name="role" id="r-admin" value="admin" <?= $f['role'] === 'admin' ? 'checked' : '' ?>>
-                            <label class="btn btn-outline-primary w-100 py-3" for="r-admin"><i class="bi bi-shield-lock d-block fs-4" aria-hidden="true"></i>Administrateur<div class="small fw-normal">Tout le paramétrage</div></label></div>
-                    </div>
-                </fieldset>
+                <div class="row g-2 mb-3">
+                    <div class="col-7"><label class="form-label" for="role">Profil</label>
+                        <select class="form-select" id="role" name="role">
+                            <?php foreach (ROLES as $r => $lib): ?><option value="<?= $r ?>" <?= $f['role'] === $r ? 'selected' : '' ?>><?= e($lib) ?></option><?php endforeach; ?>
+                        </select>
+                        <div class="form-text">Les droits de chaque profil sont décrits dans la documentation (rôles et permissions).</div></div>
+                    <div class="col-5"><label class="form-label" for="guichet">Guichet / poste</label>
+                        <input class="form-control" id="guichet" name="guichet" maxlength="30" value="<?= e($f['guichet'] ?? '') ?>" placeholder="Comptoir 1…">
+                        <div class="form-text">Affiché sur l'écran d'appel.</div></div>
+                </div>
                 <div class="row g-3">
                     <div class="col-6"><label class="form-label" for="prenom">Prénom</label><input class="form-control" id="prenom" name="prenom" required maxlength="100" value="<?= e($f['prenom']) ?>"></div>
                     <div class="col-6"><label class="form-label" for="nom">Nom</label><input class="form-control" id="nom" name="nom" required maxlength="100" value="<?= e($f['nom']) ?>"></div>
@@ -122,9 +124,9 @@ layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?
                     <div class="col-12"><label class="form-label" for="password">Mot de passe <?= $f['id'] ? '<span class="fw-normal text-secondary">(laisser vide pour ne pas changer)</span>' : '' ?></label>
                         <input class="form-control" type="password" id="password" name="password" minlength="8" <?= $f['id'] ? '' : 'required' ?> autocomplete="new-password">
                         <div class="form-text">8 caractères minimum.</div></div>
-                    <div class="col-12"><label class="form-label" for="pin">Code PIN caisse (4 chiffres) <?= $f['id'] && $f['pin'] ? '<span class="fw-normal text-secondary">— défini, laisser vide pour le conserver</span>' : '' ?></label>
+                    <div class="col-12"><label class="form-label" for="pin">Code PIN (4 chiffres) <?= $f['id'] && $f['pin'] ? '<span class="fw-normal text-secondary">— défini, laisser vide pour le conserver</span>' : '' ?></label>
                         <input class="form-control mono" id="pin" name="pin" inputmode="numeric" pattern="\d{4}" maxlength="4" autocomplete="off">
-                        <div class="form-text">Le vendeur touche son nom puis tape ce code sur l'écran de connexion.</div>
+                        <div class="form-text">Connexion rapide : la personne touche son nom (onglet « Personnel ») puis tape ce code.</div>
                         <?php if ($f['id'] && $f['pin']): ?><div class="form-check mt-1"><input class="form-check-input" type="checkbox" name="retirer_pin" id="retirer_pin"><label class="form-check-label small" for="retirer_pin">Retirer le code PIN</label></div><?php endif; ?></div>
                     <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="actif" name="actif" <?= $f['actif'] ? 'checked' : '' ?>>
                         <label class="form-check-label" for="actif">Compte actif</label></div></div>

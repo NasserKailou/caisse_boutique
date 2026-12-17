@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
-exiger_role('admin');
+exiger_perm('admin');
 $db = getDB();
 
 $q = trim((string) ($_GET['q'] ?? ''));

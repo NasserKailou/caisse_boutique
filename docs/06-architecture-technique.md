@@ -35,13 +35,22 @@ caisse_boutique/
 │   └── layout.php            Gabarit de l'administration
 ├── config/database.php       Connexion (surcharge possible : config/local.php, ignoré par git)
 ├── install/install.php       Installateur CLI (accès web interdit)
-├── sql/alimentation_schema.sql
+├── sql/schema.sql            Schéma complet (3 modules, certification, files d'attente)
+├── includes/certification.php Moteur de certification commun (4 canaux, TEST/PRODUCTION)
+├── includes/mcf.php           Protocole fichiers du MCF (facture .txt, réponse .rep/.err)
+├── includes/pharmacie.php     Lots FEFO, réceptions, péremptions
+├── includes/clinique.php      Patients, consultations, prestations, ordonnances
+├── includes/file_attente.php  Tickets, appels, priorités
+├── includes/roles.php         Rôles, permissions, menu
+├── pharmacie/ clinique/ file/ Pages des modules
+├── mcf/                      Dossier d'échange avec le pilote MCF (accès web interdit)
+├── outils/pilote_mcf_simule.php
 ├── assets/css/app.css        Design system
 ├── assets/js/caisse.js       Logique de l'écran de caisse
 ├── assets/vendor/qrcode.js
 ├── uploads/logo/             Logos (exécution de scripts interdite)
 ├── docs/                     Cette documentation
-└── tests/recette_http.sh     Recette automatisée par HTTP
+└── tests/                    recette_modules.php (CLI) et recette_http.sh (HTTP)
 ```
 
 ## 6.3 Modèle de données (base `caisse_alimentation`)
@@ -57,7 +66,7 @@ dgi_sim_appareils · dgi_sim_factures · dgi_sim_journal   ← côté « DGI »
 
 | Table | Points clés |
 |---|---|
-| `utilisateurs` | `role` ∈ {admin, vendeur} ; `password` et `pin` en bcrypt. |
+| `utilisateurs` | `role` ∈ {admin, vendeur, pharmacien, accueil, medecin, infirmier, laborantin} (voir `includes/roles.php`) ; `password` et `pin` en bcrypt. |
 | `parametres` | Toute la configuration de la boutique (identité, couleur, ticket, ventes, DGI). |
 | `groupes_taxe` | `code` (A, B, C…), `taux` en %. |
 | `produits` | `code_barre` unique, `code_plu` unique (balance), `prix_vente` TTC, `unite`, `vendu_au_poids`, `stock` DECIMAL(12,3), `touche_rapide`. |
@@ -98,3 +107,14 @@ Arrondis : le franc CFA n'a pas de centimes, tous les montants sont arrondis à 
 - **Nouveaux modes de paiement** : enum `ventes.mode_paiement`, `libelle_paiement()`, boutons de `caisse/index.php`.
 - **Avoir partiel** : `creer_avoir()` prend aujourd'hui toutes les lignes ; il suffirait de lui passer une sélection de lignes et de quantités (le simulateur contrôle actuellement l'égalité des montants).
 - **Multi-boutiques** : ajouter `boutique_id` aux tables métier et aux paramètres.
+
+## 6.7 Tables des modules santé et de la certification
+
+| Table | Rôle |
+|---|---|
+| `ventes` / `lignes_vente` | Communes aux 3 modules (`module`, `patient_id`, `partenaire_id`, `part_assureur`, `certif_canal`, `rang_chaine`, `empreinte`, `empreinte_prec`) ; une ligne peut porter une `prestation_id` (acte) ou une `ligne_origine_id` (avoir partiel) |
+| `lots`, `receptions`, `fournisseurs` | Pharmacie : stock par lot et date de péremption |
+| `patients`, `partenaires`, `actes`, `personnel` | Clinique : dossiers, organismes de prise en charge, tarifs, soignants |
+| `consultations`, `prestations`, `ordonnances`, `ordonnance_lignes`, `rendez_vous` | Clinique : parcours patient |
+| `files_services`, `files_tickets` | Files d'attente |
+| `certif_journal` | Chaque échange avec le MCF ou l'API (requête, réponse, durée) |

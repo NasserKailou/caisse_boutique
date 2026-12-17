@@ -186,14 +186,7 @@ function audit(string $action, string $details = ''): void
  */
 function prochain_numero(string $type): string
 {
-    $db  = getDB();
-    $nom = $type . '-' . date('Y');
-    $db->prepare('INSERT IGNORE INTO sequences (nom, valeur) VALUES (:n, 0)')->execute([':n' => $nom]);
-    $st = $db->prepare('SELECT valeur FROM sequences WHERE nom = :n FOR UPDATE');
-    $st->execute([':n' => $nom]);
-    $val = (int) $st->fetchColumn() + 1;
-    $db->prepare('UPDATE sequences SET valeur = :v WHERE nom = :n')->execute([':v' => $val, ':n' => $nom]);
-    return sprintf('%s-%06d', $nom, $val);
+    return prochain_code($type, true);
 }
 
 /** Groupes de taxe indexés par code. */
@@ -270,5 +263,60 @@ function operateurs_mobile_money(): array
 
 function libelle_paiement(string $mode): string
 {
-    return ['especes' => 'Espèces', 'mobile_money' => 'Mobile Money', 'carte' => 'Carte bancaire'][$mode] ?? $mode;
+    return ['especes' => 'Espèces', 'mobile_money' => 'Mobile Money', 'carte' => 'Carte bancaire',
+            'cheque' => 'Chèque', 'tiers_payant' => 'Tiers payant'][$mode] ?? $mode;
+}
+
+/** Taux en pourcentage : 80 % · 12,5 % */
+function fmt_taux(float|int|string|null $t): string
+{
+    return rtrim(rtrim(number_format((float) $t, 2, ',', ' '), '0'), ',') . ' %';
+}
+
+/**
+ * Numéro de document séquentiel (dossier patient, consultation, réception…).
+ *   prochain_code('C', true)  → C-2026-000001   (remis à zéro chaque année)
+ *   prochain_code('P', false) → P-000001
+ * À appeler dans une transaction pour garantir l'absence de doublon.
+ */
+function prochain_code(string $prefixe, bool $annuel = true): string
+{
+    $db  = getDB();
+    $nom = $annuel ? $prefixe . '-' . date('Y') : $prefixe;
+    $db->prepare('INSERT IGNORE INTO sequences (nom, valeur) VALUES (:n, 0)')->execute([':n' => $nom]);
+    $st = $db->prepare('SELECT valeur FROM sequences WHERE nom = :n FOR UPDATE');
+    $st->execute([':n' => $nom]);
+    $val = (int) $st->fetchColumn() + 1;
+    $db->prepare('UPDATE sequences SET valeur = :v WHERE nom = :n')->execute([':v' => $val, ':n' => $nom]);
+    return sprintf('%s-%06d', $nom, $val);
+}
+
+/** Âge en années à partir de la date de naissance (ou de l'âge déclaré). */
+function age_patient(array $p): ?int
+{
+    if (!empty($p['date_naissance'])) {
+        return (int) (new DateTime($p['date_naissance']))->diff(new DateTime())->y;
+    }
+    if ($p['age_declare'] !== null && $p['age_declare'] !== '') {
+        return (int) $p['age_declare'] + max(0, (int) date('Y') - (int) ($p['annee_age'] ?: date('Y')));
+    }
+    return null;
+}
+
+function nom_patient(array $p): string
+{
+    return trim(mb_strtoupper((string) $p['nom']) . ' ' . (string) ($p['prenom'] ?? ''));
+}
+
+/** Libellé de module (alimentation, pharmacie, clinique). */
+function libelle_module(string $m): string
+{
+    return ['alimentation' => 'Alimentation', 'pharmacie' => 'Pharmacie', 'clinique' => 'Clinique'][$m] ?? $m;
+}
+
+/** Valeur décimale saisie en français (« 12,5 ») ou vide → null. */
+function decimal_ou_null(mixed $v): ?float
+{
+    $v = trim(str_replace([' ', ','], ['', '.'], (string) $v));
+    return $v === '' || !is_numeric($v) ? null : (float) $v;
 }

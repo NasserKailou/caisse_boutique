@@ -6,8 +6,8 @@
 declare(strict_types=1);
 
 define('APP_ROOT', dirname(__DIR__));
-define('APP_NOM', 'Caisse Alimentation');
-define('APP_VERSION', '2.0.0');
+define('APP_NOM', 'Caisse certifiée');
+define('APP_VERSION', '3.0.0');
 
 date_default_timezone_set('Africa/Niamey');
 mb_internal_encoding('UTF-8');
@@ -15,6 +15,7 @@ mb_internal_encoding('UTF-8');
 require_once APP_ROOT . '/config/database.php';
 require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/roles.php';
 
 // URL de base de l'application (ex : /caisse_boutique), détectée automatiquement
 if (!defined('BASE_URL')) {

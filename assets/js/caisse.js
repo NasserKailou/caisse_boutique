@@ -14,13 +14,20 @@
     // ------------------------------------------------------------------
     //  État
     // ------------------------------------------------------------------
-    const CLE_STOCKAGE = 'caisse.ticket.' + C.userId;
-    let lignes = [];          // {uid, id, nom, code, prix, unite, poids, groupe, quantite}
+    const PHARMA = C.module === 'pharmacie';
+    const CLE_STOCKAGE = 'caisse.ticket.' + C.module + '.' + C.userId;
+    let lignes = [];          // {uid, id, nom, code, prix, unite, poids, groupe, quantite, ordonnance}
     let sel = -1;             // index de la ligne sélectionnée
     let multiplicateur = null;
     let derniereVente = null;
     let suggestions = [], suggSel = -1, rechercheTimer = null, rechercheSeq = 0;
     let enCours = false;
+    // Pharmacie : patient, tiers payant, prescription ; file d'attente ; panier repris
+    const pharmaVide = () => ({ patient_id: null, patient: '', partenaire_id: null, partenaire: '', taux: null,
+                                prescripteur: '', ordonnance_ref: '', ordonnance_id: null });
+    let pharma = pharmaVide();
+    let ticketFile = null;    // {id, code}
+    let panierId = null;
 
     const scan = $('#scan');
     const modales = {
@@ -28,6 +35,9 @@
         qte:      new bootstrap.Modal('#m-qte'),
         confirm:  new bootstrap.Modal('#m-confirm'),
         journee:  new bootstrap.Modal('#m-journee'),
+        attente:  new bootstrap.Modal('#m-attente'),
+        patient:  PHARMA ? new bootstrap.Modal('#m-patient') : null,
+        ordo:     PHARMA ? new bootstrap.Modal('#m-ordo') : null,
     };
     const modaleOuverte = () => !!document.querySelector('.modal.show');
 
@@ -43,7 +53,7 @@
     const totalLigne = (l) => Math.round(l.prix * l.quantite);
 
     async function api(action, { params = {}, body = null } = {}) {
-        const q = new URLSearchParams({ action, ...params });
+        const q = new URLSearchParams({ action, module: C.module, ...params });
         const r = await fetch(C.api + '?' + q, {
             method: body ? 'POST' : 'GET',
             headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': C.csrf },
@@ -81,7 +91,7 @@
     //  Ticket
     // ------------------------------------------------------------------
     function sauvegarder() {
-        try { localStorage.setItem(CLE_STOCKAGE, JSON.stringify(lignes)); } catch { /* quota */ }
+        try { localStorage.setItem(CLE_STOCKAGE, JSON.stringify({ lignes, pharma, ticketFile, panierId })); } catch { /* quota */ }
     }
 
     function ajouter(p, quantite = null) {
@@ -98,7 +108,8 @@
             lignes[idx].quantite += qte;
         } else {
             lignes.push({ uid: Date.now() + Math.random(), id: p.id, nom: p.nom, code: p.code_barre, prix: p.prix,
-                          unite: p.unite, poids: p.poids, groupe: p.groupe, quantite: qte });
+                          unite: p.unite, poids: p.poids, groupe: p.groupe, quantite: qte, ordonnance: !!p.ordonnance,
+                          forme: p.forme || '' });
             idx = lignes.length - 1;
         }
         sel = idx;
@@ -129,6 +140,7 @@
 
     function vider() {
         lignes = []; sel = -1; multiplicateur = null; majMultiplicateur();
+        pharma = pharmaVide(); panierId = null;
         rendre();
     }
 
@@ -145,7 +157,24 @@
             ht += Math.round(t / (1 + taux / 100));
             ttc += t;
         });
-        return { nb, ht, tva: ttc - ht, ttc };
+        // Tiers payant : part de l'assureur arrondie, le patient paie le reste
+        const pec = pharma.partenaire_id ? Math.round(ttc * (+pharma.taux || 0) / 100) : 0;
+        return { nb, ht, tva: ttc - ht, ttc, pec, patient: ttc - pec };
+    }
+
+    /** Bandeau patient / assurance / prescription (pharmacie). */
+    function rendrePatient() {
+        if (!PHARMA) return;
+        const box = $('#pos-patient');
+        const morceaux = [];
+        if (pharma.patient) morceaux.push(`<i class="bi bi-person-vcard" aria-hidden="true"></i><strong>${esc(pharma.patient)}</strong>`);
+        if (pharma.partenaire_id) morceaux.push(`<span class="tp">${esc(pharma.partenaire)} · ${esc(String(pharma.taux).replace('.', ','))} %</span>`);
+        if (pharma.prescripteur || pharma.ordonnance_ref) morceaux.push(`<span class="ord"><i class="bi bi-file-medical" aria-hidden="true"></i> ${esc([pharma.ordonnance_ref, pharma.prescripteur].filter(Boolean).join(' · '))}</span>`);
+        const manque = lignes.some((l) => l.ordonnance) && !pharma.prescripteur && !pharma.ordonnance_ref && !pharma.ordonnance_id;
+        if (manque) morceaux.push('<span class="text-danger fw-bold"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Ordonnance requise (F6)</span>');
+        box.innerHTML = morceaux.length
+            ? morceaux.join('') + '<button type="button" class="btn btn-sm btn-link ms-auto" data-act="patient">Modifier <span class="kbd">F6</span></button>'
+            : '<span class="vide-p"><i class="bi bi-person" aria-hidden="true"></i> Vente comptoir sans patient — <button type="button" class="btn btn-sm btn-link p-0 align-baseline" data-act="patient">ajouter patient / assurance (F6)</button></span>';
     }
 
     function rendre(nouveau = -1) {
@@ -154,7 +183,7 @@
         cont.innerHTML = lignes.map((l, i) => `
             <div class="ligne${i === sel ? ' sel' : ''}${i === nouveau ? ' nouveau' : ''}" role="listitem" data-i="${i}" aria-current="${i === sel}">
                 <span class="n">${i + 1}</span>
-                <span class="des"><strong>${esc(l.nom)}</strong><small>${esc(l.code || (l.poids ? 'au poids' : ''))} · ${esc(l.groupe)}</small></span>
+                <span class="des"><strong>${esc(l.nom)}${l.ordonnance ? '<span class="badge-ordo" title="Sur ordonnance">ORD</span>' : ''}</strong><small>${esc(l.forme ? l.forme + ' · ' : '')}${esc(l.code || (l.poids ? 'au poids' : ''))} · ${esc(l.groupe)}</small></span>
                 <span class="pu">${fmt(l.prix)}${l.unite !== 'piece' ? '/' + (l.unite === 'kg' ? 'kg' : 'L') : ''}</span>
                 <span class="qte">
                     <button type="button" data-act="moins" aria-label="Diminuer la quantité de ${esc(l.nom)}">−</button>
@@ -168,7 +197,14 @@
         $('#t-nb').textContent = t.nb;
         $('#t-ht').textContent = money(t.ht);
         $('#t-tva').textContent = money(t.tva);
-        $('#t-ttc').textContent = fmt(t.ttc);
+        $('#t-ttc').textContent = fmt(t.patient);
+        $('#t-tp-zone').hidden = $('#t-pec-zone').hidden = !t.pec;
+        $('#t-total').textContent = money(t.ttc);
+        $('#t-pec').textContent = '− ' + money(t.pec);
+        $('#t-pec-lib').textContent = 'Part ' + (pharma.partenaire || 'assurance');
+        $('#t-lib').textContent = t.pec ? 'PART PATIENT' : 'À PAYER';
+        $('#lib-attente').textContent = lignes.length ? 'Mettre en attente' : 'Paniers en attente';
+        rendrePatient();
         const vide = lignes.length === 0;
         $('#btn-encaisser').disabled = vide;
         $('#btn-annuler').disabled = vide;
@@ -249,7 +285,7 @@
         if (!suggestions.length) { fermerSuggestions(); return; }
         box.innerHTML = suggestions.map((p, i) => `
             <div class="sugg" role="option" id="sugg-${i}" data-i="${i}" aria-selected="${i === suggSel}">
-                <span class="nom">${esc(p.nom)}<br><span class="code">${esc(p.code_barre || (p.poids ? 'vendu au poids' : '—'))} · stock ${esc(fmtQte(p.stock, p.unite))}</span></span>
+                <span class="nom">${esc(p.nom)}${p.ordonnance ? '<span class="badge-ordo">ORD</span>' : ''}${p.forme ? ' <small class="text-secondary fw-normal">' + esc(p.forme) + '</small>' : ''}<br><span class="code">${p.dci ? esc(p.dci) + ' · ' : ''}${esc(p.code_barre || (p.poids ? 'vendu au poids' : '—'))} · stock ${esc(fmtQte(p.stock, p.unite))}${p.peremption ? ' · pér. ' + esc(p.peremption.split('-').reverse().join('/')) : ''}</span></span>
                 <span class="prix">${money(p.prix)}${p.unite !== 'piece' ? '/' + (p.unite === 'kg' ? 'kg' : 'L') : ''}</span>
             </div>`).join('');
         box.hidden = false;
@@ -361,7 +397,7 @@
         $$('.mode').forEach((b) => b.setAttribute('aria-checked', b.dataset.mode === m));
         $$('[data-panneau]').forEach((p) => p.hidden = p.dataset.panneau !== m);
         $('#pay-erreur').hidden = true;
-        setTimeout(() => (m === 'especes' ? $('#pay-recu') : m === 'carte' ? $('#pay-ref-cb') : $('.operateurs button'))?.focus(), 50);
+        setTimeout(() => (m === 'especes' ? $('#pay-recu') : m === 'carte' ? $('#pay-ref-cb') : m === 'cheque' ? $('#pay-ref-ch') : $('.operateurs button'))?.focus(), 50);
     }
     $$('.mode').forEach((b) => b.addEventListener('click', () => choisirMode(b.dataset.mode)));
     $$('.operateurs button').forEach((b) => b.addEventListener('click', () => {
@@ -378,7 +414,7 @@
     }
 
     function majRendu() {
-        const total = totaux().ttc;
+        const total = totaux().patient;
         const recu = parseInt($('#pay-recu').value.replace(/\D/g, ''), 10) || 0;
         const r = $('#pay-rendu');
         r.classList.toggle('ok', recu >= total);
@@ -400,11 +436,24 @@
     function ouvrirPaiement() {
         if (!lignes.length || modaleOuverte()) return;
         fermerSuggestions();
-        const total = totaux().ttc;
+        if (PHARMA && lignes.some((l) => l.ordonnance) && !pharma.prescripteur && !pharma.ordonnance_ref && !pharma.ordonnance_id) {
+            son('ko');
+            flash('ko', 'Produit sur ordonnance : renseignez le prescripteur ou le n° d\'ordonnance (F6) avant d\'encaisser.');
+            ouvrirPatient();
+            return;
+        }
+        const t = totaux();
+        const total = t.patient;
+        $('#pay-lib').textContent = t.pec ? 'Part patient à payer' : 'Total à payer';
         $('#pay-total').textContent = money(total);
+        $('#pay-tp').textContent = t.pec ? `Total ${money(t.ttc)} — pris en charge par ${pharma.partenaire} : ${money(t.pec)}` : '';
+        $('#pay-modes-zone').hidden = total <= 0;
+        $('#pay-tp-seul').hidden = total > 0;
+        $('#details-client').hidden = !!pharma.patient_id;
         $('#billets').innerHTML = billets(total).map((v, i) => `<button type="button" data-v="${v}">${i === 0 ? 'Exact' : fmt(v)}</button>`).join('');
         $('#pay-recu').value = '';
         $('#pay-ref-mm').value = ''; $('#pay-ref-cb').value = '';
+        if ($('#pay-ref-ch')) $('#pay-ref-ch').value = '';
         operateur = null; $$('.operateurs button').forEach((x) => x.setAttribute('aria-checked', 'false'));
         etapePaiement('saisie');
         choisirMode('especes');
@@ -429,9 +478,11 @@
 
     async function valider() {
         if (enCours) return;
-        const total = totaux().ttc;
+        const total = totaux().patient;
         const paiement = { mode };
-        if (mode === 'especes') {
+        if (total <= 0) {
+            paiement.mode = 'tiers_payant';
+        } else if (mode === 'especes') {
             const recu = parseInt($('#pay-recu').value.replace(/\D/g, ''), 10) || total;   // vide = montant exact
             if (recu < total) { erreurPaiement('Le montant reçu est inférieur au total.'); $('#pay-recu').focus(); return; }
             paiement.montant_recu = recu;
@@ -439,6 +490,9 @@
             if (!operateur) { erreurPaiement('Choisissez l\'opérateur Mobile Money.'); return; }
             paiement.operateur = operateur;
             paiement.reference = $('#pay-ref-mm').value.trim();
+        } else if (mode === 'cheque') {
+            paiement.reference = $('#pay-ref-ch').value.trim();
+            if (!paiement.reference) { erreurPaiement('Indiquez le numéro du chèque.'); $('#pay-ref-ch').focus(); return; }
         } else {
             paiement.reference = $('#pay-ref-cb').value.trim();
         }
@@ -450,10 +504,14 @@
                 panier: lignes.map((l) => ({ id: l.id, quantite: l.quantite })),
                 paiement,
                 client: { nom: $('#client-nom').value.trim(), nif: $('#client-nif').value.trim() },
+                pharmacie: PHARMA ? pharma : undefined,
+                ticket_id: ticketFile?.id || null,
+                panier_id: panierId,
             } });
             if (!r.ok) { etapePaiement('saisie'); erreurPaiement(r.message || 'Vente refusée.'); return; }
             derniereVente = r.vente;
             afficherFin(r.vente);
+            if (ticketFile) { ticketFile = null; majFile(); }
             vider();
             $('#client-nom').value = ''; $('#client-nif').value = '';
             if (C.autoPrint) imprimer(r.vente.id);
@@ -467,7 +525,8 @@
 
     function afficherFin(v) {
         etapePaiement('fin');
-        $('#fin-numero').textContent = 'Facture ' + v.numero + ' — ' + money(v.total);
+        $('#fin-numero').textContent = 'Facture ' + v.numero + ' — ' + money(v.total)
+            + (v.part_assureur > 0 ? ' (dont tiers payant ' + money(v.part_assureur) + ')' : '');
         $('#fin-rendu-zone').hidden = v.mode !== 'especes';
         $('#fin-rendu').textContent = money(v.rendu);
         const certifiee = v.statut_dgi === 'certifiee';
@@ -475,7 +534,7 @@
         $('#fin-icone').innerHTML = `<i class="bi ${certifiee ? 'bi-check-lg' : 'bi-hourglass-split'}" aria-hidden="true"></i>`;
         $('#fin-titre').textContent = certifiee ? 'Vente validée et certifiée' : 'Vente validée — certification en attente';
         $('#fin-dgi').innerHTML = certifiee
-            ? `<div class="text-secondary small mb-1">Code de certification</div><span class="code-dgi">${esc(v.dgi_code)}</span>`
+            ? `<div class="text-secondary small mb-1">Code de certification${v.dgi_nim ? ' — NIM ' + esc(v.dgi_nim) : ''}${v.dgi_compteurs ? ' — ' + esc(v.dgi_compteurs) : ''}</div><span class="code-dgi">${esc(v.dgi_code)}</span>`
             : `<div class="alert alert-warning text-start mb-0"><strong>Facture non certifiée :</strong> ${esc(v.dgi_message || 'service DGI indisponible')}.<br>
                La vente est enregistrée ; la certification sera relancée (menu « Ma journée » ou par l'administrateur).</div>`;
         son(certifiee ? 'ok' : 'ko');
@@ -522,7 +581,7 @@
         en_attente: '<span class="pastille pastille-attente">En attente</span>',
         echec:      '<span class="pastille pastille-ko">Non certifiée</span>',
     };
-    const MODES = { especes: 'Espèces', mobile_money: 'Mobile Money', carte: 'Carte' };
+    const MODES = { especes: 'Espèces', mobile_money: 'Mobile Money', carte: 'Carte', cheque: 'Chèque', tiers_payant: 'Tiers payant' };
 
     async function ouvrirJournee() {
         if (modaleOuverte()) return;
@@ -535,7 +594,7 @@
         corps.innerHTML = `
             <div class="row g-2 mb-3">
                 <div class="col-6 col-md-3"><div class="kpi"><div class="kpi-label">Ventes</div><div class="kpi-val">${nb}</div></div></div>
-                <div class="col-6 col-md-3"><div class="kpi"><div class="kpi-label">Chiffre d'affaires</div><div class="kpi-val">${fmt(total)}</div><div class="kpi-sub">${esc(C.devise)}</div></div></div>
+                <div class="col-6 col-md-3"><div class="kpi"><div class="kpi-label">Encaissé</div><div class="kpi-val">${fmt(total)}</div><div class="kpi-sub">${esc(C.devise)}</div></div></div>
                 ${r.modes.map((m) => `<div class="col-6 col-md-3"><div class="kpi"><div class="kpi-label">${esc(MODES[m.mode_paiement])}</div><div class="kpi-val">${fmt(m.total)}</div><div class="kpi-sub">${m.nb} vente(s)</div></div></div>`).join('')}
             </div>
             ${r.ventes.length ? `<div class="table-responsive"><table class="table table-hover align-middle">
@@ -571,12 +630,236 @@
     function alertePlate(msg) { flash('ko', esc(msg)); }
 
     // ------------------------------------------------------------------
+    //  Paniers en attente (F3)
+    // ------------------------------------------------------------------
+    async function ouvrirAttente() {
+        if (modaleOuverte()) return;
+        $('#f-attente').hidden = lignes.length === 0;
+        $('#attente-lib').value = pharma.patient || '';
+        modales.attente.show();
+        const liste = $('#attente-liste');
+        liste.innerHTML = '<div class="text-center p-3"><div class="spinner-border text-success" role="status"></div></div>';
+        const r = await api('attente_liste');
+        liste.innerHTML = r.ok && r.paniers.length
+            ? `<div class="list-group">${r.paniers.map((p) => `<div class="list-group-item d-flex align-items-center gap-3">
+                   <div class="flex-grow-1"><strong>${esc(p.libelle)}</strong><div class="small text-secondary">${esc(p.created_at.slice(11, 16))} · ${esc(p.par || '')}</div></div>
+                   <button class="btn btn-primary" data-reprendre="${p.id}" ${lignes.length ? 'disabled title="Terminez ou mettez d\'abord en attente le ticket en cours"' : ''}><i class="bi bi-play-circle me-1" aria-hidden="true"></i>Reprendre</button>
+                   <button class="btn btn-outline-danger" data-abandon="${p.id}" aria-label="Abandonner le panier ${esc(p.libelle)}"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+               </div>`).join('')}</div>`
+            : '<div class="vide"><i class="bi bi-pause-circle" aria-hidden="true"></i>Aucun panier en attente.</div>';
+    }
+    $('#m-attente').addEventListener('shown.bs.modal', () => ($('#f-attente').hidden ? $('#m-attente .btn-close') : $('#attente-lib')).focus());
+    $('#m-attente').addEventListener('hidden.bs.modal', () => scan.focus());
+    $('#f-attente').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!lignes.length) return;
+        const r = await api('attente_mettre', { body: { libelle: $('#attente-lib').value.trim(), ticket_id: ticketFile?.id || null,
+                                                         contenu: { lignes, pharma, ticketFile } } });
+        if (!r.ok) { alertePlate(r.message); return; }
+        vider(); ticketFile = null; majFile();
+        modales.attente.hide();
+        flash('ok', 'Ticket mis en attente. Client suivant !');
+    });
+    $('#attente-liste').addEventListener('click', async (e) => {
+        const rep = e.target.closest('[data-reprendre]'), ab = e.target.closest('[data-abandon]');
+        if (rep) {
+            const r = await api('attente_reprendre', { body: { id: +rep.dataset.reprendre } });
+            if (!r.ok) { alertePlate(r.message); return; }
+            const c = r.panier.contenu || {};
+            lignes = c.lignes || []; pharma = { ...pharmaVide(), ...(c.pharma || {}) };
+            ticketFile = c.ticketFile || null; panierId = r.panier.id;
+            sel = lignes.length - 1; majFile();
+            modales.attente.hide(); rendre();
+            flash('ok', 'Panier repris : ' + lignes.length + ' ligne(s).');
+        } else if (ab && confirm('Abandonner définitivement ce panier ?')) {
+            await api('attente_abandonner', { body: { id: +ab.dataset.abandon } });
+            modales.attente.hide(); setTimeout(ouvrirAttente, 350);
+        }
+    });
+    $('#btn-attente').addEventListener('click', ouvrirAttente);
+
+    // ------------------------------------------------------------------
+    //  Pharmacie : patient & tiers payant (F6), ordonnance de la clinique (F7)
+    // ------------------------------------------------------------------
+    let patientChoisi = null, patSeq = 0, patTimer = null, ordoCharge = null;
+
+    function ouvrirPatient() {
+        if (!PHARMA || modaleOuverte()) return;
+        patientChoisi = pharma.patient_id ? { id: pharma.patient_id, nom: pharma.patient } : null;
+        $('#pat-q').value = ''; $('#pat-res').hidden = true; $('#pat-creation').hidden = true; $('#pat-erreur').hidden = true;
+        $('#pat-part').value = pharma.partenaire_id || '';
+        $('#pat-taux').value = pharma.taux ?? ''; $('#pat-taux').disabled = !pharma.partenaire_id;
+        $('#pat-presc').value = pharma.prescripteur; $('#pat-ordref').value = pharma.ordonnance_ref;
+        afficherPatientChoisi();
+        modales.patient.show();
+    }
+    function afficherPatientChoisi() {
+        const b = $('#pat-choisi');
+        b.hidden = !patientChoisi;
+        if (patientChoisi) b.innerHTML = `<i class="bi bi-person-check-fill" aria-hidden="true"></i><strong>${esc(patientChoisi.nom)}</strong>
+            <span class="small">${esc(patientChoisi.numero || '')}${patientChoisi.age != null ? ' · ' + patientChoisi.age + ' ans' : ''}${patientChoisi.telephone ? ' · ' + esc(patientChoisi.telephone) : ''}</span>
+            <button type="button" class="btn btn-sm btn-link ms-auto" id="pat-retirer">Changer</button>`;
+    }
+    function choisirPatient(p) {
+        patientChoisi = p;
+        $('#pat-res').hidden = true; $('#pat-q').value = ''; $('#pat-creation').hidden = true;
+        if (p.partenaire_id) {
+            $('#pat-part').value = p.partenaire_id;
+            $('#pat-taux').value = p.taux ?? $('#pat-part').selectedOptions[0]?.dataset.taux ?? '';
+            $('#pat-taux').disabled = false;
+        }
+        afficherPatientChoisi();
+        $('#pat-presc').focus();
+    }
+    if (PHARMA) {
+        $('#m-patient').addEventListener('shown.bs.modal', () => $('#pat-q').focus());
+        $('#m-patient').addEventListener('hidden.bs.modal', () => scan.focus());
+        $('#pat-q').addEventListener('input', () => {
+            clearTimeout(patTimer);
+            const q = $('#pat-q').value.trim();
+            if (q.length < 2) { $('#pat-res').hidden = true; return; }
+            patTimer = setTimeout(async () => {
+                const seq = ++patSeq;
+                const r = await api('patients', { params: { q } });
+                if (seq !== patSeq) return;
+                const res = $('#pat-res');
+                res._data = r.patients || [];
+                res.innerHTML = res._data.length
+                    ? res._data.map((p, i) => `<button type="button" role="option" data-i="${i}"><i class="bi bi-person" aria-hidden="true"></i>
+                        <span class="flex-grow-1"><strong>${esc(p.nom)}</strong><br><small class="text-secondary">${esc(p.numero)}${p.age != null ? ' · ' + p.age + ' ans' : ''}${p.telephone ? ' · ' + esc(p.telephone) : ''}</small></span>
+                        ${p.partenaire ? `<span class="pastille pastille-info">${esc(p.partenaire)}</span>` : ''}</button>`).join('')
+                    : '<div class="p-3 text-secondary">Aucun patient trouvé — utilisez « Nouveau ».</div>';
+                res.hidden = false;
+            }, 200);
+        });
+        $('#pat-res').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-i]');
+            if (b) choisirPatient($('#pat-res')._data[+b.dataset.i]);
+        });
+        $('#pat-choisi').addEventListener('click', (e) => { if (e.target.id === 'pat-retirer') { patientChoisi = null; afficherPatientChoisi(); $('#pat-q').focus(); } });
+        $('#pat-nouveau').addEventListener('click', () => {
+            $('#pat-creation').hidden = false; $('#pat-res').hidden = true;
+            const q = $('#pat-q').value.trim();
+            if (q && !/^\+?\d/.test(q)) $('#np-nom').value = q.split(' ')[0];
+            $('#np-nom').focus();
+        });
+        $('#np-creer').addEventListener('click', async () => {
+            const r = await api('patient_creer', { body: { nom: $('#np-nom').value.trim(), prenom: $('#np-prenom').value.trim(),
+                telephone: $('#np-tel').value.trim(), sexe: $('#np-sexe').value, age: $('#np-age').value.trim() } });
+            if (!r.ok) { $('#pat-erreur').textContent = r.message; $('#pat-erreur').hidden = false; return; }
+            $('#pat-erreur').hidden = true;
+            ['#np-nom', '#np-prenom', '#np-tel', '#np-age'].forEach((s) => ($(s).value = ''));
+            choisirPatient(r.patient);
+        });
+        $('#pat-part').addEventListener('change', () => {
+            const o = $('#pat-part').selectedOptions[0];
+            $('#pat-taux').disabled = !o.value;
+            $('#pat-taux').value = o.value ? o.dataset.taux : '';
+        });
+        $('#f-patient').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const part = $('#pat-part').value, taux = parseFloat($('#pat-taux').value.replace(',', '.'));
+            if (part && !(taux >= 0 && taux <= 100)) { $('#pat-erreur').textContent = 'Taux de prise en charge invalide (0 à 100 %).'; $('#pat-erreur').hidden = false; return; }
+            if (part && !patientChoisi) { $('#pat-erreur').textContent = 'Tiers payant : choisissez ou créez le patient bénéficiaire.'; $('#pat-erreur').hidden = false; return; }
+            pharma.patient_id = patientChoisi?.id || null;
+            pharma.patient = patientChoisi?.nom || '';
+            pharma.partenaire_id = part ? +part : null;
+            pharma.partenaire = part ? $('#pat-part').selectedOptions[0].textContent.replace(/\s*\(.*\)$/, '') : '';
+            pharma.taux = part ? taux : null;
+            pharma.prescripteur = $('#pat-presc').value.trim();
+            pharma.ordonnance_ref = $('#pat-ordref').value.trim();
+            modales.patient.hide();
+            rendre();
+            flash('ok', pharma.patient ? 'Patient : ' + esc(pharma.patient) + (pharma.partenaire_id ? ' — tiers payant ' + esc(pharma.partenaire) : '') : 'Informations enregistrées.');
+        });
+        $('#pat-effacer').addEventListener('click', () => {
+            pharma = { ...pharmaVide(), ordonnance_id: pharma.ordonnance_id };
+            modales.patient.hide(); rendre();
+        });
+        $('#btn-patient').addEventListener('click', ouvrirPatient);
+        $('#pos-patient').addEventListener('click', (e) => { if (e.target.closest('[data-act="patient"]')) ouvrirPatient(); });
+
+        // Ordonnance de la clinique
+        const ouvrirOrdo = () => { if (modaleOuverte()) return; ordoCharge = null; $('#ordo-detail').innerHTML = ''; $('#btn-ordo-ajouter').disabled = true; modales.ordo.show(); };
+        $('#m-ordo').addEventListener('shown.bs.modal', () => { $('#ordo-num').focus(); $('#ordo-num').select(); });
+        $('#m-ordo').addEventListener('hidden.bs.modal', () => scan.focus());
+        $('#btn-ordonnance').addEventListener('click', ouvrirOrdo);
+        $('#f-ordo').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const num = $('#ordo-num').value.trim();
+            if (!num) return;
+            const r = await api('ordonnance', { params: { numero: num } });
+            const d = $('#ordo-detail');
+            if (!r.ok) { d.innerHTML = `<div class="alert alert-danger">${esc(r.message)}</div>`; $('#btn-ordo-ajouter').disabled = true; return; }
+            ordoCharge = r.ordonnance;
+            const o = ordoCharge;
+            d.innerHTML = `<div class="patient-bandeau mb-3"><div class="avatar">${esc(o.patient.slice(0, 1))}</div>
+                <div><h2>${esc(o.patient)}</h2><div class="meta">${esc(o.patient_numero)} · ${esc(o.numero)} du ${esc(o.date)} · ${esc(o.medecin)}</div></div>
+                ${o.partenaire ? `<span class="pastille pastille-info ms-auto">${esc(o.partenaire)} · ${esc(String(o.taux).replace('.', ','))} %</span>` : ''}</div>
+                <table class="table"><thead><tr><th>Médicament prescrit</th><th>Posologie</th><th class="num">À délivrer</th><th>Disponible</th></tr></thead><tbody>
+                ${o.lignes.map((l) => `<tr><td><strong>${esc(l.medicament)}</strong></td><td class="small">${esc(l.posologie || '')}</td><td class="num">${l.quantite}</td>
+                    <td>${l.produit ? (l.produit.stock >= l.quantite ? `<span class="pastille pastille-ok">${money(l.produit.prix)}</span>` : `<span class="pastille pastille-attente">Stock ${l.produit.stock}</span>`) : '<span class="pastille pastille-neutre">Hors catalogue</span>'}</td></tr>`).join('')}
+                </tbody></table>`;
+            $('#btn-ordo-ajouter').disabled = !o.lignes.some((l) => l.produit);
+        });
+        $('#btn-ordo-ajouter').addEventListener('click', () => {
+            const o = ordoCharge;
+            if (!o) return;
+            o.lignes.filter((l) => l.produit).forEach((l) => { multiplicateur = null; ajouter(l.produit, l.quantite); });
+            pharma = { ...pharma, patient_id: o.patient_id, patient: o.patient, ordonnance_id: o.id, ordonnance_ref: o.numero, prescripteur: o.medecin,
+                       partenaire_id: o.partenaire_id, partenaire: o.partenaire || '', taux: o.taux };
+            modales.ordo.hide(); rendre();
+            flash('ok', `Ordonnance ${esc(o.numero)} chargée pour ${esc(o.patient)}.`);
+        });
+        window.ouvrirOrdo = ouvrirOrdo;
+    }
+
+    // ------------------------------------------------------------------
+    //  File d'attente du comptoir (F11)
+    // ------------------------------------------------------------------
+    function majFile(nb = null) {
+        if (!C.file) return;
+        if (nb !== null) $('#file-nb').textContent = nb;
+        const c = $('#file-courant');
+        c.hidden = !ticketFile;
+        c.textContent = ticketFile ? ticketFile.code : '';
+        c.title = ticketFile ? 'Client servi : ticket ' + ticketFile.code : '';
+    }
+    async function etatFile() {
+        if (!C.file) return;
+        const r = await api('file_etat');
+        if (r.ok) {
+            if (r.courant && !ticketFile) ticketFile = { id: r.courant.id, code: r.courant.code };
+            majFile(r.attente);
+        }
+    }
+    async function appelerSuivant() {
+        if (!C.file || modaleOuverte()) return;
+        if (lignes.length) { flash('ko', 'Terminez (F8) ou mettez en attente (F3) le ticket en cours avant d\'appeler le suivant.'); son('ko'); return; }
+        const r = await api('file_appeler', { body: {} });
+        if (!r.ok) { alertePlate(r.message); return; }
+        ticketFile = r.ticket ? { id: r.ticket.id, code: r.ticket.code } : null;
+        majFile();
+        if (r.ticket) { son('ok'); flash('ok', `Ticket <strong>${esc(r.ticket.code)}</strong> appelé${r.ticket.nom ? ' — ' + esc(r.ticket.nom) : ''}.`); }
+        else flash('', 'Plus personne dans la file.');
+        etatFile();
+    }
+    if (C.file) {
+        $('#btn-file-appeler').addEventListener('click', appelerSuivant);
+        etatFile(); setInterval(etatFile, 20000);
+    }
+
+    // ------------------------------------------------------------------
     //  Raccourcis globaux
     // ------------------------------------------------------------------
     document.addEventListener('keydown', (e) => {
         if (e.key === 'F8') { e.preventDefault(); ouvrirPaiement(); return; }
         if (e.key === 'F10') { e.preventDefault(); ouvrirJournee(); return; }
         if (modaleOuverte()) return;
+        if (e.key === 'F3') { e.preventDefault(); ouvrirAttente(); return; }
+        if (e.key === 'F11') { e.preventDefault(); appelerSuivant(); return; }
+        if (PHARMA && e.key === 'F6') { e.preventDefault(); ouvrirPatient(); return; }
+        if (PHARMA && e.key === 'F7') { e.preventDefault(); window.ouvrirOrdo(); return; }
         if (e.key === 'F2') { e.preventDefault(); scan.focus(); scan.select(); }
         else if (e.key === 'F4') { e.preventDefault(); if (sel >= 0) demanderQuantite({ index: sel }); }
         else if (e.key === 'F9') { e.preventDefault(); demanderAnnulation(); }
@@ -604,8 +887,8 @@
         try {
             const r = await api('dgi');
             el.className = 'dgi-etat ' + (r.ok ? 'ok' : 'ko');
-            el.textContent = r.ok ? 'DGI en ligne' : 'DGI hors ligne';
-            el.title = r.message + (r.nim ? ' — NIM ' + r.nim : '');
+            el.textContent = (r.canal && /MCF/.test(r.canal) && !/e-MCF|API/.test(r.canal) ? 'MCF' : 'DGI') + (r.ok ? ' en ligne' : ' hors ligne') + (r.simulation ? ' (simulé)' : '');
+            el.title = (r.canal ? r.canal + ' — ' : '') + r.message + (r.nim ? ' — NIM ' + r.nim : '');
         } catch {
             el.className = 'dgi-etat ko'; el.textContent = 'Serveur injoignable';
         }
@@ -616,10 +899,12 @@
     //  Reprise d'un ticket interrompu (rechargement de page, coupure)
     // ------------------------------------------------------------------
     try {
-        const saved = JSON.parse(localStorage.getItem(CLE_STOCKAGE) || '[]');
-        if (Array.isArray(saved) && saved.length) {
-            lignes = saved; sel = saved.length - 1;
-            flash('', 'Ticket en cours restauré (' + saved.length + ' ligne(s)).');
+        const saved = JSON.parse(localStorage.getItem(CLE_STOCKAGE) || 'null');
+        if (saved && Array.isArray(saved.lignes)) {
+            lignes = saved.lignes; pharma = { ...pharmaVide(), ...(saved.pharma || {}) };
+            ticketFile = saved.ticketFile || null; panierId = saved.panierId || null;
+            sel = lignes.length - 1;
+            if (lignes.length) flash('', 'Ticket en cours restauré (' + lignes.length + ' ligne(s)).');
         }
     } catch { /* ignore */ }
     rendre();

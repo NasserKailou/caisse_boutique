@@ -49,7 +49,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$caissiers = $db->query("SELECT id, prenom, nom FROM utilisateurs WHERE actif = 1 AND role = 'vendeur' AND pin IS NOT NULL ORDER BY prenom")->fetchAll();
+// Connexion rapide par PIN : tout le personnel sauf l'administrateur
+$caissiers = $db->query("SELECT id, prenom, nom, role FROM utilisateurs WHERE actif = 1 AND role <> 'admin' AND pin IS NOT NULL
+                         ORDER BY FIELD(role, 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), prenom")->fetchAll();
 $logo = logo_url();
 $nomBoutique = param('boutique_nom', APP_NOM);
 ?>
@@ -69,11 +71,11 @@ $nomBoutique = param('boutique_nom', APP_NOM);
     <div class="login-tete">
         <div class="logo"><?php if ($logo): ?><img src="<?= e($logo) ?>" alt=""><?php else: ?><i class="bi bi-basket2-fill" aria-hidden="true"></i><?php endif; ?></div>
         <h1><?= e($nomBoutique) ?></h1>
-        <div class="text-secondary small">Caisse enregistreuse</div>
+        <div class="text-secondary small">Caisse certifiée · <?= e(implode(' · ', array_map(fn($m) => MODULES[$m][0], modules_actifs()))) ?></div>
     </div>
 
     <div class="login-onglets" role="tablist">
-        <button type="button" role="tab" id="t-pin" aria-controls="p-pin" aria-selected="<?= $onglet === 'pin' ? 'true' : 'false' ?>"><i class="bi bi-grid-3x3-gap-fill me-1" aria-hidden="true"></i>Caisse</button>
+        <button type="button" role="tab" id="t-pin" aria-controls="p-pin" aria-selected="<?= $onglet === 'pin' ? 'true' : 'false' ?>"><i class="bi bi-grid-3x3-gap-fill me-1" aria-hidden="true"></i>Personnel</button>
         <button type="button" role="tab" id="t-mdp" aria-controls="p-mdp" aria-selected="<?= $onglet !== 'pin' ? 'true' : 'false' ?>"><i class="bi bi-shield-lock me-1" aria-hidden="true"></i>Administration</button>
     </div>
 
@@ -86,7 +88,7 @@ $nomBoutique = param('boutique_nom', APP_NOM);
         <!-- Connexion caissier par PIN -->
         <section id="p-pin" role="tabpanel" aria-labelledby="t-pin" <?= $onglet !== 'pin' ? 'hidden' : '' ?>>
             <?php if (!$caissiers): ?>
-                <p class="text-secondary text-center">Aucun caissier avec code PIN. L'administrateur doit en créer un.</p>
+                <p class="text-secondary text-center">Aucun compte avec code PIN. L'administrateur doit en créer un.</p>
             <?php else: ?>
             <form method="post" id="form-pin" autocomplete="off">
                 <?= csrf_field() ?>
@@ -99,6 +101,7 @@ $nomBoutique = param('boutique_nom', APP_NOM);
                         <button type="button" class="caissier" data-uid="<?= (int) $c['id'] ?>" aria-pressed="false">
                             <span class="avatar" aria-hidden="true"><?= e(mb_strtoupper(mb_substr($c['prenom'], 0, 1) . mb_substr($c['nom'], 0, 1))) ?></span>
                             <span><?= e($c['prenom']) ?></span>
+                            <small class="text-secondary d-block" style="font-size:.7rem"><?= e(role_libelle($c['role'])) ?></small>
                         </button>
                     <?php endforeach; ?>
                 </div>

@@ -3,21 +3,27 @@
 ## 7.1 Recette automatisée
 
 ```bash
-bash tests/recette_http.sh http://localhost:8085/caisse_boutique
+php tests/recette_modules.php                                    # 38 contrôles fonctionnels
+bash tests/recette_http.sh http://localhost:8085/caisse_boutique # 66 contrôles par HTTP
 ```
+
+`recette_modules.php` appelle directement le code métier : certification par chaque canal simulé, avoir sur le canal d'origine, pharmacie (ordonnance, FEFO, tiers payant), clinique (consultation, examens, avoir partiel), MCF débranché puis rebranché sans doublon, refus des simulateurs en PRODUCTION, priorité des files d'attente, chaîne d'empreintes et détection d'une altération. Il rétablit les paramètres de certification à la fin.
+
+**Dernière exécution (17/12/2026) : 38 réussis, 0 échec.**
 
 Le script joue un parcours complet par HTTP (connexion, scan, vente, ticket, vérification, administration, avoir, panne DGI) et affiche `[OK]` / `[KO]` pour chaque contrôle. Il crée des ventes de test : lancez-le sur une base de démonstration.
 
-**Dernière exécution (10/12/2026) : 41 réussis, 0 échec.**
+Pour `recette_http.sh`, **dernière exécution (17/12/2026) : 66 réussis, 0 échec.**
 
 | Domaine | Contrôles |
 |---|---|
-| Sécurité | `install/`, `includes/`, `config/`, `sql/` → 403 ; API DGI sans jeton → 401 ; administration sans session → redirection ; vente sans jeton CSRF refusée ; vendeur redirigé hors de l'administration |
+| Sécurité | `install/`, `includes/`, `config/`, `sql/`, `mcf/` → 403 ; API DGI sans jeton → 401 ; administration sans session → redirection ; vente sans jeton CSRF refusée ; vendeur redirigé hors de l'administration |
 | Connexion | PIN erroné refusé ; PIN correct → caisse ; admin par mot de passe |
 | Scan | EAN-13 reconnu ; code balance `2000101012508` → 1,250 kg de tomates ; code inconnu signalé ; recherche par nom |
 | Vente | Quantité décimale refusée pour un article à la pièce ; montant reçu insuffisant refusé ; Mobile Money sans opérateur refusé ; **prix forcé par le navigateur ignoré** ; vente certifiée |
 | Ticket | Bloc « facture certifiée », QR code, page de vérification « authentique » |
-| Administration | 13 pages : HTTP 200, sans erreur PHP |
+| Administration | 16 pages : HTTP 200, sans erreur PHP |
+| Modules | 17 pages pharmacie, clinique, files : HTTP 200 sans erreur PHP ; caissier refusé au catalogue pharmacie, au laboratoire et aux tarifs ; chaîne d'intégrité intacte |
 | Avoir | Avoir certifié ; facture d'origine marquée « annulée par un avoir » à la vérification |
 | Résilience | Panne DGI → vente enregistrée « échec » ; retour du service → plus aucune facture en attente |
 

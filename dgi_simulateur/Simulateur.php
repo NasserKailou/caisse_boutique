@@ -158,9 +158,12 @@ final class DgiSimulateur
             $st->execute([':c' => $refOrigine, ':nif' => $a['nif']]);
             $ttcOrigine = $st->fetchColumn();
             if ($ttcOrigine === false)                    return $err('ERR_ORIGINE', 'Facture d\'origine introuvable ou non certifiée.');
-            $st = $this->db->prepare("SELECT 1 FROM dgi_sim_factures WHERE reference_origine = :c AND statut = 'confirmee'");
+            // Avoirs partiels autorisés : leur cumul ne peut dépasser la facture d'origine
+            $st = $this->db->prepare("SELECT COALESCE(SUM(total_ttc), 0) FROM dgi_sim_factures WHERE reference_origine = :c AND statut = 'confirmee'");
             $st->execute([':c' => $refOrigine]);
-            if ($st->fetchColumn())                       return $err('ERR_DEJA_ANNULEE', 'Cette facture a déjà fait l\'objet d\'un avoir.');
+            $dejaAnnule = (float) $st->fetchColumn();
+            if ($dejaAnnule >= (float) $ttcOrigine - 1)   return $err('ERR_DEJA_ANNULEE', 'Cette facture a déjà été entièrement annulée.');
+            $ttcOrigine = (float) $ttcOrigine - $dejaAnnule;
         }
 
         // Recalcul des taxes par la « DGI » (ne fait pas confiance aux totaux envoyés)
@@ -188,8 +191,8 @@ final class DgiSimulateur
             $totaux['ttc'] += $ttc;
         }
 
-        if ($type === 'FA' && abs($totaux['ttc'] - (float) $ttcOrigine) > 1) {
-            return $err('ERR_MONTANT_AVOIR', 'Le montant de l\'avoir doit être égal à celui de la facture d\'origine.');
+        if ($type === 'FA' && $totaux['ttc'] > (float) $ttcOrigine + 1) {
+            return $err('ERR_MONTANT_AVOIR', 'Le montant de l\'avoir dépasse le solde non annulé de la facture d\'origine.');
         }
         $paye = array_sum(array_map(fn($p) => (float) ($p['amount'] ?? 0), (array) ($f['payment'] ?? [])));
         if (abs($paye - $totaux['ttc']) > 1) {
@@ -279,7 +282,7 @@ final class DgiSimulateur
     // ------------------------------------------------------------------
     public function verifier(string $code): array
     {
-        $st = $this->db->prepare("SELECT f.*, a.raison_sociale FROM dgi_sim_factures f
+        $st = $this->db->prepare("SELECT f.*, a.raison_sociale, a.type AS appareil FROM dgi_sim_factures f
                                   JOIN dgi_sim_appareils a ON a.nim = f.nim
                                   WHERE f.code_dgi = :c AND f.statut = 'confirmee'");
         $st->execute([':c' => strtoupper($code)]);
@@ -287,7 +290,11 @@ final class DgiSimulateur
         if (!$f) {
             return [404, ['valid' => false, 'errorDesc' => 'Aucune facture certifiée ne correspond à ce code.']];
         }
-        $attendue = self::signer($f['nim'], $f['nif'], $f['type'], $f['reference'], (float) $f['total_ttc'], (string) $f['compteurs'], (string) $f['confirmed_at']);
+        $attendue = $f['appareil'] === 'mcf'
+            // MCF : signé sur le NIM indexé, les compteurs « n/m » et la date AAAAMMJJHHMMSS du fichier .rep
+            ? self::signer($f['nim'] . '-1', $f['nif'], $f['type'], $f['reference'], (float) $f['total_ttc'],
+                           (string) preg_replace('/\s+(FV|FA)$/', '', (string) $f['compteurs']), date('YmdHis', strtotime((string) $f['confirmed_at'])))
+            : self::signer($f['nim'], $f['nif'], $f['type'], $f['reference'], (float) $f['total_ttc'], (string) $f['compteurs'], (string) $f['confirmed_at']);
         $st = $this->db->prepare("SELECT 1 FROM dgi_sim_factures WHERE reference_origine = :c AND statut = 'confirmee'");
         $st->execute([':c' => $f['code_dgi']]);
         return [200, [

@@ -8,3 +8,9 @@ storage/logs/*
 Thumbs.db
 .DS_Store
 config/local.php
+
+# Échanges avec le pilote du MCF (données d’exploitation)
+mcf/archives/
+mcf/*.txt
+mcf/*.rep
+mcf/*.err

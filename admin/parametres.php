@@ -1,11 +1,11 @@
 <?php
 /**
- * Paramètres : tout ce qu'il faut pour configurer une nouvelle alimentation.
- * Sections : identité · apparence · ticket · ventes & paiements · fiscalité · données.
+ * Paramètres de l'établissement (alimentation, pharmacie, clinique).
+ * Sections : identité · activités (modules) · apparence · ticket · ventes & paiements · pharmacie & clinique · fiscalité · données.
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
-$u  = exiger_role('admin');
+$u  = exiger_perm('admin');
 $db = getDB();
 
 const COULEURS = ['#047857' => 'Émeraude', '#15803d' => 'Vert', '#0369a1' => 'Bleu', '#1d4ed8' => 'Indigo',
@@ -50,6 +50,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 audit('parametres', 'Identité de la boutique');
                 flash('Identité de la boutique enregistrée.');
+                break;
+
+            case 'modules':
+                $choisis = array_values(array_intersect(array_keys(MODULES), (array) ($_POST['modules'] ?? [])));
+                if (!$choisis) throw new InvalidArgumentException('Activez au moins une activité.');
+                param_definir('modules_actifs', implode(',', $choisis));
+                audit('parametres', 'Modules actifs : ' . implode(', ', $choisis));
+                flash('Activités enregistrées : ' . implode(', ', array_map('libelle_module', $choisis)) . '.');
+                break;
+
+            case 'sante':
+                param_definir('pharma_alerte_jours', (string) max(7, min(730, (int) ($_POST['pharma_alerte_jours'] ?? 90))));
+                param_definir('clinique_medecin_obligatoire', isset($_POST['clinique_medecin_obligatoire']) ? '1' : '0');
+                param_definir('clinique_mention_recu', texte('clinique_mention_recu', 255));
+                audit('parametres', 'Pharmacie & clinique');
+                flash('Paramètres pharmacie et clinique enregistrés.');
                 break;
 
             case 'apparence':
@@ -103,10 +119,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'reinitialiser':
                 if (texte('confirmation', 20) !== 'EFFACER') throw new InvalidArgumentException('Tapez EFFACER pour confirmer.');
                 $db->exec('SET FOREIGN_KEY_CHECKS = 0');
-                foreach (['lignes_vente', 'ventes', 'sequences', 'dgi_sim_factures', 'dgi_sim_journal'] as $t) $db->exec("TRUNCATE TABLE $t");
+                foreach (['lignes_vente', 'ventes', 'sequences', 'dgi_sim_factures', 'dgi_sim_journal', 'certif_journal', 'paniers_attente',
+                          'prestations', 'consultations', 'ordonnance_lignes', 'ordonnances', 'rendez_vous', 'files_tickets'] as $t) $db->exec("TRUNCATE TABLE $t");
                 $db->exec('UPDATE dgi_sim_appareils SET compteur_total = 0, compteur_fv = 0, compteur_fa = 0');
                 if (!empty($_POST['avec_catalogue'])) {
-                    foreach (['mouvements_stock', 'produits', 'categories'] as $t) $db->exec("TRUNCATE TABLE $t");
+                    foreach (['mouvements_stock', 'lots', 'receptions', 'produits', 'categories'] as $t) $db->exec("TRUNCATE TABLE $t");
                 } else {
                     $db->exec("DELETE FROM mouvements_stock WHERE type IN ('vente','retour')");
                 }
@@ -133,8 +150,9 @@ layout_debut('Paramètres', 'parametres');
 <div class="row g-3">
     <div class="col-lg-3">
         <nav class="carte p-2 position-sticky" style="top:76px" aria-label="Sections des paramètres">
-            <?php foreach (['identite' => ['shop', 'Identité de la boutique'], 'apparence' => ['palette', 'Apparence'], 'ticket' => ['printer', 'Ticket de caisse'],
-                            'ventes' => ['cart-check', 'Ventes & paiements'], 'taxes' => ['percent', 'Fiscalité (TVA)'], 'reinitialiser' => ['exclamation-triangle', 'Données']] as $id => [$ic, $lib]): ?>
+            <?php foreach (['identite' => ['shop', 'Identité'], 'modules' => ['grid', 'Activités (modules)'], 'apparence' => ['palette', 'Apparence'], 'ticket' => ['printer', 'Ticket de caisse'],
+                            'ventes' => ['cart-check', 'Ventes & paiements'], 'sante' => ['heart-pulse', 'Pharmacie & clinique'], 'taxes' => ['percent', 'Fiscalité (taxes)'],
+                            'reinitialiser' => ['exclamation-triangle', 'Données']] as $id => [$ic, $lib]): ?>
                 <a class="d-flex align-items-center gap-2 px-3 py-2 rounded text-decoration-none text-body fw-semibold" href="#<?= $id ?>"><i class="bi bi-<?= $ic ?> text-secondary" aria-hidden="true"></i><?= $lib ?></a>
             <?php endforeach; ?>
             <hr class="my-2">
@@ -255,6 +273,41 @@ layout_debut('Paramètres', 'parametres');
             </form>
         </section>
 
+        <!-- Activités -->
+        <section class="carte" id="modules" style="scroll-margin-top:76px">
+            <div class="carte-tete"><i class="bi bi-grid" aria-hidden="true"></i><h2>Activités de l'établissement</h2></div>
+            <form method="post" class="carte-corps">
+                <?= csrf_field() ?><input type="hidden" name="section" value="modules">
+                <p class="text-secondary small">Chaque activité dispose de sa caisse, de ses écrans et de ses menus. Toutes émettent des factures normalisées certifiées par le même canal (MCF ou API e-MCF), dans une numérotation et une chaîne d'intégrité uniques.</p>
+                <?php $actifs = modules_actifs(); foreach (MODULES as $m => [$lib, $ic]): ?>
+                <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" name="modules[]" value="<?= $m ?>" id="mod-<?= $m ?>" <?= in_array($m, $actifs, true) ? 'checked' : '' ?>>
+                    <label class="form-check-label" for="mod-<?= $m ?>"><i class="bi bi-<?= $ic ?> me-1" aria-hidden="true"></i><strong><?= e($lib) ?></strong></label></div>
+                <?php endforeach; ?>
+                <button class="btn btn-primary mt-2"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button>
+            </form>
+        </section>
+
+        <!-- Pharmacie & clinique -->
+        <section class="carte" id="sante" style="scroll-margin-top:76px">
+            <div class="carte-tete"><i class="bi bi-heart-pulse" aria-hidden="true"></i><h2>Pharmacie & clinique</h2></div>
+            <form method="post" class="carte-corps row g-3">
+                <?= csrf_field() ?><input type="hidden" name="section" value="sante">
+                <div class="col-md-4"><label class="form-label" for="pharma_alerte_jours">Alerte de péremption (jours)</label>
+                    <input class="form-control" type="number" min="7" max="730" id="pharma_alerte_jours" name="pharma_alerte_jours" value="<?= e($p['pharma_alerte_jours'] ?? 90) ?>">
+                    <div class="form-text">Les lots qui périment dans ce délai sont signalés.</div></div>
+                <div class="col-md-8"><label class="form-label" for="clinique_mention_recu">Mention sur les reçus de la clinique</label>
+                    <input class="form-control" id="clinique_mention_recu" name="clinique_mention_recu" maxlength="255" value="<?= e($p['clinique_mention_recu'] ?? '') ?>"></div>
+                <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="clinique_medecin_obligatoire" name="clinique_medecin_obligatoire" <?= ($p['clinique_medecin_obligatoire'] ?? '1') === '1' ? 'checked' : '' ?>>
+                    <label class="form-check-label" for="clinique_medecin_obligatoire">Médecin obligatoire à l'enregistrement d'une consultation</label></div></div>
+                <div class="col-12 d-flex flex-wrap gap-2">
+                    <a class="btn btn-outline-secondary btn-sm" href="<?= e(url('admin/partenaires.php')) ?>"><i class="bi bi-building-check me-1" aria-hidden="true"></i>Partenaires (tiers payant)</a>
+                    <a class="btn btn-outline-secondary btn-sm" href="<?= e(url('admin/files.php')) ?>"><i class="bi bi-people me-1" aria-hidden="true"></i>Files d'attente</a>
+                    <a class="btn btn-outline-secondary btn-sm" href="<?= e(url('clinique/actes.php')) ?>"><i class="bi bi-list-check me-1" aria-hidden="true"></i>Actes & tarifs</a>
+                    <button class="btn btn-primary ms-auto"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button>
+                </div>
+            </form>
+        </section>
+
         <!-- Taxes -->
         <section class="carte" id="taxes" style="scroll-margin-top:76px">
             <div class="carte-tete"><i class="bi bi-percent" aria-hidden="true"></i><h2>Fiscalité — groupes de taxe</h2></div>
@@ -289,13 +342,13 @@ layout_debut('Paramètres', 'parametres');
 
         <!-- Données -->
         <section class="carte border-danger-subtle" id="reinitialiser" style="scroll-margin-top:76px">
-            <div class="carte-tete"><i class="bi bi-exclamation-triangle text-danger" aria-hidden="true"></i><h2>Données — démarrer une nouvelle alimentation</h2></div>
+            <div class="carte-tete"><i class="bi bi-exclamation-triangle text-danger" aria-hidden="true"></i><h2>Données — repartir de zéro avant la mise en service</h2></div>
             <form method="post" class="carte-corps" data-confirm="Effacer définitivement les données ? Cette action est irréversible.">
                 <?= csrf_field() ?><input type="hidden" name="section" value="reinitialiser">
-                <p class="mb-2">Efface les ventes et factures de démonstration, remet les numéros de facture et les compteurs DGI à zéro. Les paramètres et les utilisateurs sont conservés.</p>
+                <p class="mb-2">Efface les factures de démonstration des trois activités (ventes, consultations, ordonnances, files d'attente), remet les numéros et les compteurs des appareils simulés à zéro. Les paramètres, utilisateurs, patients et partenaires sont conservés.</p>
                 <div class="alert alert-warning small"><i class="bi bi-exclamation-triangle-fill me-1" aria-hidden="true"></i>À n'utiliser qu'avant la mise en service : en exploitation réelle, une facture certifiée ne doit jamais être supprimée (on l'annule par un avoir).</div>
                 <div class="form-check mb-3"><input class="form-check-input" type="checkbox" name="avec_catalogue" id="avec_catalogue" value="1">
-                    <label class="form-check-label" for="avec_catalogue">Effacer aussi les produits, catégories et mouvements de stock</label></div>
+                    <label class="form-check-label" for="avec_catalogue">Effacer aussi les produits, médicaments, lots, réceptions, catégories et mouvements de stock</label></div>
                 <div class="row g-2 align-items-end">
                     <div class="col-sm-5"><label class="form-label" for="confirmation">Tapez <strong>EFFACER</strong> pour confirmer</label>
                         <input class="form-control" id="confirmation" name="confirmation" autocomplete="off" required pattern="EFFACER"></div>

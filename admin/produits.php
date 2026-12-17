@@ -6,10 +6,10 @@ require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
 require_once __DIR__ . '/../includes/ventes.php';
 require_once __DIR__ . '/../includes/barcode.php';
-$u  = exiger_role('admin');
+$u  = exiger_perm('admin');
 $db = getDB();
 $groupes = groupes_taxe(true);
-$categories = $db->query('SELECT id, nom FROM categories ORDER BY nom')->fetchAll();
+$categories = $db->query("SELECT id, nom FROM categories WHERE module = 'alimentation' ORDER BY nom")->fetchAll();
 
 /** Code interne EAN-13 « 02 » (circulation restreinte, ne rentre pas en conflit avec les codes du commerce). */
 function code_interne(PDO $db): string
@@ -37,7 +37,7 @@ if (($_GET['export'] ?? '') === 'csv') {
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
     fputcsv($out, ['code_barre', 'code_plu', 'nom', 'categorie', 'groupe_taxe', 'prix_achat', 'prix_vente', 'unite', 'vendu_au_poids', 'stock', 'stock_alerte', 'touche_rapide', 'actif'], ';');
-    foreach ($db->query('SELECT p.*, c.nom categorie FROM produits p LEFT JOIN categories c ON c.id = p.categorie_id ORDER BY p.nom') as $p) {
+    foreach ($db->query('SELECT p.*, c.nom categorie FROM produits p LEFT JOIN categories c ON c.id = p.categorie_id WHERE p.module = \'alimentation\' ORDER BY p.nom') as $p) {
         fputcsv($out, [$p['code_barre'], $p['code_plu'], $p['nom'], $p['categorie'], $p['groupe_taxe'], $p['prix_achat'], $p['prix_vente'],
                        $p['unite'], $p['vendu_au_poids'], $p['stock'], $p['stock_alerte'], $p['touche_rapide'], $p['actif']], ';');
     }
@@ -180,7 +180,7 @@ if (isset($_GET['edit'])) {
     $p = ['id' => 0, 'code_barre' => '', 'code_plu' => '', 'nom' => '', 'categorie_id' => null, 'groupe_taxe' => 'B', 'prix_achat' => '',
           'prix_vente' => '', 'unite' => 'piece', 'vendu_au_poids' => 0, 'stock' => 0, 'stock_alerte' => 5, 'touche_rapide' => 0, 'actif' => 1];
     if ($id) {
-        $st = $db->prepare('SELECT * FROM produits WHERE id = ?');
+        $st = $db->prepare("SELECT * FROM produits WHERE id = ? AND module = 'alimentation'");
         $st->execute([$id]);
         $p = $st->fetch() ?: rediriger('admin/produits.php');
     }
@@ -296,7 +296,7 @@ $fEtat  = (string) ($_GET['etat'] ?? '');
 $page   = max(1, (int) ($_GET['page'] ?? 1));
 $parPage = 50;
 
-$where = ['1=1'];
+$where = ["p.module = 'alimentation'"];   // médicaments : pharmacie/produits.php
 $args  = [];
 if ($q !== '')      { $where[] = '(p.nom LIKE ? OR p.code_barre LIKE ? OR p.code_plu = ?)'; array_push($args, "%$q%", "$q%", $q); }
 if ($fCat)          { $where[] = 'p.categorie_id = ?'; $args[] = $fCat; }
