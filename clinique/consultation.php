@@ -322,13 +322,13 @@ layout_debut('Consultation ' . $c['numero'], 'clinique/consultations.php',
             <div class="carte-tete"><h2 id="t-fact"><i class="bi bi-receipt me-1" aria-hidden="true"></i>Factures certifiées</h2></div>
             <?php if (!$c['factures']): ?><div class="carte-corps text-secondary">Aucune facture.</div><?php else: ?>
             <ul class="list-group list-group-flush">
-                <?php $totalNet = 0; foreach ($c['factures'] as $f): $totalNet += ($f['type'] === 'FA' ? -1 : 1) * (float) $f['total_ttc']; ?>
+                <?php $totalNet = 0; foreach ($c['factures'] as $f): $totalNet += (est_avoir($f['type']) ? -1 : 1) * (float) $f['total_ttc']; ?>
                     <li class="list-group-item d-flex align-items-center gap-2">
                         <div class="flex-grow-1">
-                            <a class="mono fw-semibold text-decoration-none <?= $f['type'] === 'FA' ? 'text-danger' : '' ?>" href="<?= e(url('caisse/ticket.php?id=' . (int) $f['id'])) ?>" target="_blank"><?= e($f['numero']) ?></a>
-                            <div class="small text-secondary"><?= e($f['type'] === 'FA' ? 'Avoir' : ucfirst($f['source'])) ?> · <?= e(fmt_date($f['created_at'])) ?></div>
+                            <a class="mono fw-semibold text-decoration-none <?= est_avoir($f['type']) ? 'text-danger' : '' ?>" href="<?= e(url('caisse/ticket.php?id=' . (int) $f['id'])) ?>" target="_blank"><?= e($f['numero']) ?></a>
+                            <div class="small text-secondary"><?= e(est_avoir($f['type']) ? 'Avoir' : ucfirst($f['source'])) ?> · <?= e(fmt_date($f['created_at'])) ?></div>
                         </div>
-                        <span class="num fw-bold"><?= $f['type'] === 'FA' ? '−' : '' ?><?= e(money($f['total_ttc'], false)) ?></span>
+                        <span class="num fw-bold"><?= est_avoir($f['type']) ? '−' : '' ?><?= e(money($f['total_ttc'], false)) ?></span>
                         <?= pastille_dgi($f['statut_dgi']) ?>
                         <?php if ($f['statut_dgi'] !== 'certifiee' && peut('clinique.facturer')): ?>
                             <form method="post" class="d-inline"><?= csrf_field() ?><input type="hidden" name="action" value="certifier"><input type="hidden" name="vente_id" value="<?= (int) $f['id'] ?>">

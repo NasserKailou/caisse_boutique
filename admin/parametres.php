@@ -2,11 +2,16 @@
 /**
  * Paramètres de l'établissement (alimentation, pharmacie, clinique).
  * Sections : identité · activités (modules) · apparence · ticket · ventes & paiements · pharmacie & clinique · fiscalité · données.
+ * Identité du client (nom, NIF, logo, en-têtes), ticket, modules, taxes et remise à zéro :
+ * super administrateur (compte de l'éditeur) uniquement ; l'administrateur les voit en lecture seule.
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
 $u  = exiger_perm('admin');
 $db = getDB();
+$estSuper = peut('superadmin');
+$verrou   = $estSuper ? '' : 'disabled';
+const SECTIONS_EDITEUR = ['identite', 'modules', 'ticket', 'taxes', 'reinitialiser'];
 
 const COULEURS = ['#047857' => 'Émeraude', '#15803d' => 'Vert', '#0369a1' => 'Bleu', '#1d4ed8' => 'Indigo',
                   '#7c3aed' => 'Violet', '#be123c' => 'Framboise', '#c2410c' => 'Orange', '#0f766e' => 'Sarcelle', '#334155' => 'Ardoise'];
@@ -19,6 +24,10 @@ function texte(string $cle, int $max = 255): string
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verifier();
     $section = $_POST['section'] ?? '';
+    if (in_array($section, SECTIONS_EDITEUR, true) && !$estSuper) {
+        flash('Ce réglage est réservé à l\'éditeur du logiciel (super administrateur).', 'danger');
+        rediriger('admin/parametres.php#' . $section);
+    }
     try {
         switch ($section) {
             case 'identite':
@@ -27,7 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $email = texte('boutique_email', 100);
                 if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) throw new InvalidArgumentException('Adresse e-mail invalide.');
                 foreach (['boutique_nom' => 150, 'boutique_slogan' => 150, 'boutique_adresse' => 255, 'boutique_tel' => 50,
-                          'boutique_email' => 100, 'nif' => 30, 'rccm' => 50] as $cle => $max) {
+                          'boutique_email' => 100, 'nif' => 30, 'rccm' => 50, 'facture_pied' => 500, 'facture_conditions' => 500] as $cle => $max) {
                     param_definir($cle, texte($cle, $max));
                 }
                 // Le module du simulateur DGI suit l'identité fiscale de la boutique
@@ -167,13 +176,14 @@ layout_debut('Paramètres', 'parametres');
     <div class="col-lg-9 d-flex flex-column gap-3">
         <!-- Identité -->
         <section class="carte" id="identite" style="scroll-margin-top:76px">
-            <div class="carte-tete"><i class="bi bi-shop" aria-hidden="true"></i><h2>Identité de la boutique</h2></div>
+            <div class="carte-tete"><i class="bi bi-shop" aria-hidden="true"></i><h2>Identité de l'établissement</h2></div>
             <form method="post" enctype="multipart/form-data" class="carte-corps">
                 <?= csrf_field() ?><input type="hidden" name="section" value="identite">
+                <?php if (!$estSuper): ?><div class="alert alert-secondary small py-2 mb-3"><i class="bi bi-lock me-1" aria-hidden="true"></i>Réglé par l'éditeur du logiciel (<?= e(APP_EDITEUR) ?>) : contactez-le pour toute modification.</div><?php endif; ?><fieldset <?= $verrou ?>>
                 <div class="row g-3">
                     <div class="col-md-8">
                         <div class="row g-3">
-                            <div class="col-12"><label class="form-label" for="boutique_nom">Nom de l'alimentation *</label>
+                            <div class="col-12"><label class="form-label" for="boutique_nom">Nom de l'établissement *</label>
                                 <input class="form-control" id="boutique_nom" name="boutique_nom" required maxlength="150" value="<?= e($p['boutique_nom'] ?? '') ?>"></div>
                             <div class="col-12"><label class="form-label" for="boutique_slogan">Slogan <span class="text-secondary fw-normal">(facultatif)</span></label>
                                 <input class="form-control" id="boutique_slogan" name="boutique_slogan" maxlength="150" value="<?= e($p['boutique_slogan'] ?? '') ?>"></div>
@@ -188,6 +198,10 @@ layout_debut('Paramètres', 'parametres');
                                 <div class="form-text">Imprimé sur chaque facture et transmis à la DGI.</div></div>
                             <div class="col-md-6"><label class="form-label" for="rccm">RCCM</label>
                                 <input class="form-control mono" id="rccm" name="rccm" maxlength="50" value="<?= e($p['rccm'] ?? '') ?>"></div>
+                            <div class="col-12"><label class="form-label" for="facture_conditions">Factures clients (A4) : conditions de paiement par défaut</label>
+                                <textarea class="form-control" id="facture_conditions" name="facture_conditions" rows="2" maxlength="500" placeholder="Paiement à 30 jours par virement ou chèque."><?= e($p['facture_conditions'] ?? '') ?></textarea></div>
+                            <div class="col-12"><label class="form-label" for="facture_pied">Factures clients (A4) : pied de page</label>
+                                <textarea class="form-control" id="facture_pied" name="facture_pied" rows="2" maxlength="500" placeholder="Banque, n° de compte (RIB), capital, mentions légales…"><?= e($p['facture_pied'] ?? '') ?></textarea></div>
                         </div>
                     </div>
                     <div class="col-md-4">
@@ -203,6 +217,7 @@ layout_debut('Paramètres', 'parametres');
                     </div>
                 </div>
                 <div class="text-end mt-3"><button class="btn btn-primary"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer l'identité</button></div>
+                </fieldset>
             </form>
         </section>
 
@@ -238,6 +253,7 @@ layout_debut('Paramètres', 'parametres');
             <div class="carte-tete"><i class="bi bi-printer" aria-hidden="true"></i><h2>Ticket de caisse</h2></div>
             <form method="post" class="carte-corps">
                 <?= csrf_field() ?><input type="hidden" name="section" value="ticket">
+                <?php if (!$estSuper): ?><div class="alert alert-secondary small py-2 mb-3"><i class="bi bi-lock me-1" aria-hidden="true"></i>Réglé par l'éditeur du logiciel (<?= e(APP_EDITEUR) ?>) : contactez-le pour toute modification.</div><?php endif; ?><fieldset <?= $verrou ?>>
                 <div class="row g-3">
                     <div class="col-md-6"><label class="form-label" for="ticket_entete">Message d'en-tête</label>
                         <input class="form-control" id="ticket_entete" name="ticket_entete" maxlength="150" value="<?= e($p['ticket_entete'] ?? '') ?>"></div>
@@ -251,6 +267,7 @@ layout_debut('Paramètres', 'parametres');
                         <div class="form-text">Utilisée dans le QR code de vérification. Mettez l'adresse IP du poste sur le réseau local pour qu'un téléphone puisse l'ouvrir.</div></div>
                 </div>
                 <div class="text-end mt-3"><a class="btn btn-outline-secondary me-2" href="<?= e(url('admin/ventes.php')) ?>">Voir un ticket</a><button class="btn btn-primary"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button></div>
+                </fieldset>
             </form>
         </section>
 
@@ -281,12 +298,14 @@ layout_debut('Paramètres', 'parametres');
             <div class="carte-tete"><i class="bi bi-grid" aria-hidden="true"></i><h2>Activités de l'établissement</h2></div>
             <form method="post" class="carte-corps">
                 <?= csrf_field() ?><input type="hidden" name="section" value="modules">
+                <?php if (!$estSuper): ?><div class="alert alert-secondary small py-2 mb-3"><i class="bi bi-lock me-1" aria-hidden="true"></i>Réglé par l'éditeur du logiciel (<?= e(APP_EDITEUR) ?>) : contactez-le pour toute modification.</div><?php endif; ?><fieldset <?= $verrou ?>>
                 <p class="text-secondary small">Chaque activité dispose de sa caisse, de ses écrans et de ses menus. Toutes émettent des factures normalisées certifiées par le même canal (MCF ou API e-MCF), dans une numérotation et une chaîne d'intégrité uniques.</p>
                 <?php $actifs = modules_actifs(); foreach (MODULES as $m => [$lib, $ic]): ?>
                 <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" name="modules[]" value="<?= $m ?>" id="mod-<?= $m ?>" <?= in_array($m, $actifs, true) ? 'checked' : '' ?>>
                     <label class="form-check-label" for="mod-<?= $m ?>"><i class="bi bi-<?= $ic ?> me-1" aria-hidden="true"></i><strong><?= e($lib) ?></strong></label></div>
                 <?php endforeach; ?>
                 <button class="btn btn-primary mt-2"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button>
+                </fieldset>
             </form>
         </section>
 
@@ -326,6 +345,7 @@ layout_debut('Paramètres', 'parametres');
             <div class="carte-tete"><i class="bi bi-percent" aria-hidden="true"></i><h2>Fiscalité — groupes de taxe</h2></div>
             <form method="post">
                 <?= csrf_field() ?><input type="hidden" name="section" value="taxes">
+                <div class="carte-corps pb-0"><?php if (!$estSuper): ?><div class="alert alert-secondary small py-2 mb-3"><i class="bi bi-lock me-1" aria-hidden="true"></i>Réglé par l'éditeur du logiciel (<?= e(APP_EDITEUR) ?>) : contactez-le pour toute modification.</div><?php endif; ?></div><fieldset <?= $verrou ?>>
                 <div class="table-responsive"><table class="table align-middle">
                     <thead><tr><th>Groupe</th><th>Libellé</th><th style="width:130px">Taux (%)</th><th class="num">Produits</th><th>Actif</th></tr></thead>
                     <tbody>
@@ -350,6 +370,7 @@ layout_debut('Paramètres', 'parametres');
                     <div class="text-secondary small flex-grow-1"><i class="bi bi-info-circle me-1" aria-hidden="true"></i>Les prix de vente sont TTC. Alignez les lettres et taux sur la nomenclature officielle de la DGI.</div>
                     <button class="btn btn-primary"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button>
                 </div>
+                </fieldset>
             </form>
         </section>
 
@@ -358,7 +379,8 @@ layout_debut('Paramètres', 'parametres');
             <div class="carte-tete"><i class="bi bi-exclamation-triangle text-danger" aria-hidden="true"></i><h2>Données — repartir de zéro avant la mise en service</h2></div>
             <form method="post" class="carte-corps" data-confirm="Effacer définitivement les données ? Cette action est irréversible.">
                 <?= csrf_field() ?><input type="hidden" name="section" value="reinitialiser">
-                <p class="mb-2">Efface les factures de démonstration des trois activités (ventes, consultations, ordonnances, files d'attente), remet les numéros et les compteurs des appareils simulés à zéro. Les paramètres, utilisateurs, patients et partenaires sont conservés.</p>
+                <?php if (!$estSuper): ?><div class="alert alert-secondary small py-2 mb-3"><i class="bi bi-lock me-1" aria-hidden="true"></i>Réglé par l'éditeur du logiciel (<?= e(APP_EDITEUR) ?>) : contactez-le pour toute modification.</div><?php endif; ?><fieldset <?= $verrou ?>>
+                <p class="mb-2">Efface les factures de démonstration de toutes les activités (y compris les factures clients) (ventes, consultations, ordonnances, files d'attente), remet les numéros et les compteurs des appareils simulés à zéro. Les paramètres, utilisateurs, patients et partenaires sont conservés.</p>
                 <div class="alert alert-warning small"><i class="bi bi-exclamation-triangle-fill me-1" aria-hidden="true"></i>À n'utiliser qu'avant la mise en service : en exploitation réelle, une facture certifiée ne doit jamais être supprimée (on l'annule par un avoir).</div>
                 <div class="form-check mb-3"><input class="form-check-input" type="checkbox" name="avec_catalogue" id="avec_catalogue" value="1">
                     <label class="form-check-label" for="avec_catalogue">Effacer aussi les produits, médicaments, lots, réceptions, catégories et mouvements de stock</label></div>
@@ -367,6 +389,7 @@ layout_debut('Paramètres', 'parametres');
                         <input class="form-control" id="confirmation" name="confirmation" autocomplete="off" required pattern="EFFACER"></div>
                     <div class="col-auto"><button class="btn btn-danger"><i class="bi bi-trash3 me-1" aria-hidden="true"></i>Effacer les données</button></div>
                 </div>
+                </fieldset>
             </form>
         </section>
     </div>

@@ -11,7 +11,9 @@ SET FOREIGN_KEY_CHECKS = 0;
 
 -- ---------------------------------------------------------------------
 --  Utilisateurs et rôles
---    admin       : paramétrage complet, tous les modules
+--    superadmin  : compte de l'éditeur (Kobi MultiServices) : tout ce que fait l'admin + modules actifs,
+--                  identité du client (nom, NIF, logo, en-têtes), taxes, remise à zéro
+--    admin       : paramétrage courant, tous les modules, factures clients
 --    vendeur     : caisse (alimentation, encaissement pharmacie / clinique)
 --    pharmacien  : comptoir pharmacie, catalogue, lots, réceptions
 --    accueil     : patients, consultations (création + encaissement), RDV, file
@@ -27,7 +29,7 @@ CREATE TABLE utilisateurs (
     username            VARCHAR(50)  NOT NULL UNIQUE,
     password            VARCHAR(255) NOT NULL,              -- bcrypt
     pin                 VARCHAR(255) NULL,                  -- bcrypt du code PIN (connexion rapide)
-    role                ENUM('admin','caissier','vendeur','pharmacien','accueil','medecin','infirmier','laborantin') NOT NULL DEFAULT 'caissier',
+    role                ENUM('superadmin','admin','caissier','vendeur','pharmacien','accueil','medecin','infirmier','laborantin') NOT NULL DEFAULT 'caissier',
     guichet             VARCHAR(30) NULL,                   -- guichet par défaut (file d'attente)
     actif               TINYINT(1) NOT NULL DEFAULT 1,
     derniere_connexion  DATETIME NULL,
@@ -453,12 +455,49 @@ CREATE TABLE paniers_attente (
 --  l'annule (en tout ou partie) par un avoir certifié. Chaque facture est
 --  chaînée à la précédente par une empreinte SHA-256 (inaltérabilité).
 -- ---------------------------------------------------------------------
+-- ---------------------------------------------------------------------
+--  Factures clients (module « facturation ») : clients et articles / services
+-- ---------------------------------------------------------------------
+DROP TABLE IF EXISTS clients;
+CREATE TABLE clients (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    nom         VARCHAR(150) NOT NULL,                      -- raison sociale ou nom
+    contact     VARCHAR(100) NULL,                          -- personne à contacter
+    nif         VARCHAR(30)  NULL,
+    rccm        VARCHAR(50)  NULL,
+    telephone   VARCHAR(30)  NULL,
+    email       VARCHAR(100) NULL,
+    adresse     VARCHAR(255) NULL,
+    actif       TINYINT(1) NOT NULL DEFAULT 1,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_nom (nom)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS articles;
+CREATE TABLE articles (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    reference   VARCHAR(40)  NULL UNIQUE,
+    designation VARCHAR(150) NOT NULL,
+    unite       VARCHAR(20)  NOT NULL DEFAULT 'unité',      -- unité, heure, jour, forfait, m², kg…
+    prix_ht     DECIMAL(12,2) NOT NULL DEFAULT 0,           -- prix unitaire hors taxe
+    groupe_taxe CHAR(1) NOT NULL DEFAULT 'B',
+    taxe_specifique DECIMAL(12,2) NOT NULL DEFAULT 0,       -- taxe spécifique par unité (hors TVA)
+    actif       TINYINT(1) NOT NULL DEFAULT 1,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_designation (designation),
+    CONSTRAINT fk_article_taxe FOREIGN KEY (groupe_taxe) REFERENCES groupes_taxe(code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DROP TABLE IF EXISTS ventes;
 CREATE TABLE ventes (
     id                  INT AUTO_INCREMENT PRIMARY KEY,
     numero              VARCHAR(30) NOT NULL UNIQUE,
-    type                ENUM('FV','FA') NOT NULL DEFAULT 'FV',
-    module              ENUM('alimentation','pharmacie','clinique') NOT NULL DEFAULT 'alimentation',
+    -- FV vente, FT acompte, FA avoir ; EV / ET / EA : mêmes documents à l'exportation
+    type                ENUM('FV','FT','FA','EV','ET','EA') NOT NULL DEFAULT 'FV',
+    mode_prix           ENUM('TTC','HT') NOT NULL DEFAULT 'TTC',  -- prix saisis TTC (caisse) ou HT (factures clients)
+    module              ENUM('alimentation','pharmacie','clinique','facturation') NOT NULL DEFAULT 'alimentation',
     source              VARCHAR(20) NOT NULL DEFAULT 'caisse',   -- caisse, comptoir, consultation, examens, soins
     source_id           INT NULL,                                -- consultation_id…
     vente_origine_id    INT NULL,                                -- FA : facture annulée
@@ -467,6 +506,11 @@ CREATE TABLE ventes (
     client_nom          VARCHAR(150) NULL,
     client_nif          VARCHAR(30)  NULL,
     client_tel          VARCHAR(30)  NULL,
+    client_id           INT NULL,                                -- factures clients
+    client_adresse      VARCHAR(255) NULL,
+    objet               VARCHAR(255) NULL,                       -- factures clients : objet de la facture
+    echeance            DATE NULL,                               -- factures clients : date limite de paiement
+    notes               VARCHAR(1000) NULL,                      -- factures clients : conditions, mentions
     patient_id          INT NULL,
     partenaire_id       INT NULL,
     taux_couverture     DECIMAL(5,2) NOT NULL DEFAULT 0,
@@ -476,8 +520,11 @@ CREATE TABLE ventes (
     ordonnance_ref      VARCHAR(60)  NULL,
     total_ht            DECIMAL(12,2) NOT NULL DEFAULT 0,
     total_tva           DECIMAL(12,2) NOT NULL DEFAULT 0,
-    total_ttc           DECIMAL(12,2) NOT NULL DEFAULT 0,
-    mode_paiement       ENUM('especes','mobile_money','carte','cheque','tiers_payant') NOT NULL DEFAULT 'especes',
+    total_ttc           DECIMAL(12,2) NOT NULL DEFAULT 0,        -- TVA et taxe spécifique comprises
+    total_ts            DECIMAL(12,2) NOT NULL DEFAULT 0,        -- taxe spécifique
+    isb_taux            DECIMAL(5,2)  NOT NULL DEFAULT 0,        -- précompte ISB (2 % client avec NIF, 5 % sans)
+    isb_montant         DECIMAL(12,2) NOT NULL DEFAULT 0,        -- net à payer = total TTC + précompte ISB
+    mode_paiement       ENUM('especes','mobile_money','carte','cheque','virement','credit','tiers_payant') NOT NULL DEFAULT 'especes',
     operateur_paiement  VARCHAR(40) NULL,
     reference_paiement  VARCHAR(60) NULL,
     montant_recu        DECIMAL(12,2) NOT NULL DEFAULT 0,
@@ -509,11 +556,13 @@ CREATE TABLE ventes (
     KEY idx_statut_dgi (statut_dgi),
     KEY idx_patient (patient_id),
     KEY idx_partenaire (partenaire_id),
+    KEY idx_client (client_id),
     KEY idx_source (source, source_id),
     CONSTRAINT fk_vente_vendeur FOREIGN KEY (vendeur_id) REFERENCES utilisateurs(id),
     CONSTRAINT fk_vente_origine FOREIGN KEY (vente_origine_id) REFERENCES ventes(id),
     CONSTRAINT fk_vente_patient FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE SET NULL,
-    CONSTRAINT fk_vente_part FOREIGN KEY (partenaire_id) REFERENCES partenaires(id) ON DELETE SET NULL
+    CONSTRAINT fk_vente_part FOREIGN KEY (partenaire_id) REFERENCES partenaires(id) ON DELETE SET NULL,
+    CONSTRAINT fk_vente_client FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS lignes_vente;
@@ -527,7 +576,10 @@ CREATE TABLE lignes_vente (
     code_barre      VARCHAR(32)  NULL,
     quantite        DECIMAL(12,3) NOT NULL,
     unite           VARCHAR(10)   NOT NULL DEFAULT 'piece',
-    prix_unitaire   DECIMAL(12,2) NOT NULL,                  -- TTC
+    prix_unitaire   DECIMAL(12,2) NOT NULL,                  -- TTC (hors taxe spécifique)
+    prix_unitaire_ht DECIMAL(12,2) NULL,                     -- prix saisi HT (factures en mode HT)
+    ts_unitaire     DECIMAL(12,2) NOT NULL DEFAULT 0,        -- taxe spécifique par unité
+    taxe_specifique DECIMAL(12,2) NOT NULL DEFAULT 0,        -- taxe spécifique de la ligne (hors montant_ttc)
     remise          DECIMAL(12,2) NOT NULL DEFAULT 0,
     groupe_taxe     CHAR(1)       NOT NULL,
     taux_tva        DECIMAL(5,2)  NOT NULL,
@@ -588,6 +640,10 @@ CREATE TABLE dgi_sim_appareils (
     compteur_total  INT NOT NULL DEFAULT 0,
     compteur_fv     INT NOT NULL DEFAULT 0,
     compteur_fa     INT NOT NULL DEFAULT 0,
+    compteur_ft     INT NOT NULL DEFAULT 0,
+    compteur_ev     INT NOT NULL DEFAULT 0,
+    compteur_et     INT NOT NULL DEFAULT 0,
+    compteur_ea     INT NOT NULL DEFAULT 0,
     actif           TINYINT(1) NOT NULL DEFAULT 1,
     created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -598,13 +654,15 @@ CREATE TABLE dgi_sim_factures (
     uid             CHAR(36) NOT NULL UNIQUE,
     nim             VARCHAR(30) NOT NULL,
     nif             VARCHAR(30) NOT NULL,
-    type            ENUM('FV','FA') NOT NULL,
+    type            ENUM('FV','FT','FA','EV','ET','EA') NOT NULL,
     reference       VARCHAR(40) NOT NULL,
     reference_origine VARCHAR(60) NULL,
     payload         MEDIUMTEXT NOT NULL,
     total_ht        DECIMAL(12,2) NOT NULL,
     total_tva       DECIMAL(12,2) NOT NULL,
     total_ttc       DECIMAL(12,2) NOT NULL,
+    total_ts        DECIMAL(12,2) NOT NULL DEFAULT 0,
+    total_isb       DECIMAL(12,2) NOT NULL DEFAULT 0,
     statut          ENUM('en_attente','confirmee','annulee','expiree') NOT NULL DEFAULT 'en_attente',
     code_dgi        VARCHAR(40) NULL UNIQUE,
     compteurs       VARCHAR(30) NULL,

@@ -22,10 +22,15 @@ if (!$autorise) {
     http_response_code(404);
     exit('Facture introuvable.');
 }
+// Facture client (module facturation) : mise en page A4 dédiée
+if ($v['module'] === 'facturation') {
+    header('Location: ' . url('facturation/facture.php?id=' . (int) $v['id'] . (isset($_GET['print']) ? '&print=1' : '')));
+    exit;
+}
 $canal = $v['certif_canal'] ?: canal_pour($v);
 $simulation = canal_simule($canal);
 $logo = logo_url();
-$estAvoir = $v['type'] === 'FA';
+$estAvoir = est_avoir($v['type']);
 
 // Contexte clinique : consultation, médecin
 $consultation = null;
@@ -36,11 +41,11 @@ if ($v['module'] === 'clinique' && $v['source_id']) {
     $consultation = $st->fetch() ?: null;
 }
 $titre = match (true) {
-    $estAvoir                                                  => 'FACTURE D\'AVOIR',
+    $estAvoir                                                  => mb_strtoupper(libelle_type_facture($v['type'])),
     $v['module'] === 'clinique' && $v['source'] === 'examens'  => 'BULLETIN D\'EXAMENS',
     $v['module'] === 'clinique' && $v['source'] === 'soins'    => 'ÉTAT DE SOINS',
     $v['module'] === 'clinique'                                => 'REÇU DE CONSULTATION',
-    default                                                    => 'FACTURE DE VENTE',
+    default                                                    => mb_strtoupper(libelle_type_facture($v['type'])),
 };
 $tp = (float) $v['part_assureur'] > 0;
 ?>

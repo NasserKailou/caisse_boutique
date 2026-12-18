@@ -390,7 +390,7 @@ function annuler_consultation(int $consultationId, string $motif, int $userId): 
     if (!$c) throw new VenteException('Consultation introuvable.');
     if ($c['statut'] === 'annulee') throw new VenteException('Consultation déjà annulée.');
 
-    $st = $db->prepare("SELECT id, statut_dgi FROM ventes WHERE module = 'clinique' AND source_id = :c AND type = 'FV' AND avoir_id IS NULL ORDER BY id");
+    $st = $db->prepare("SELECT id, statut_dgi FROM ventes WHERE module = 'clinique' AND source_id = :c AND type IN ('FV','FT','EV','ET') AND avoir_id IS NULL ORDER BY id");
     $st->execute([':c' => $consultationId]);
     $factures = $st->fetchAll();
     foreach ($factures as $f) {

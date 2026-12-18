@@ -70,7 +70,10 @@ $params = [
     'devise'             => 'FCFA',
     'logo'               => '',
     'couleur_principale' => '#047857',
-    'modules_actifs'     => 'alimentation,pharmacie,clinique',
+    'modules_actifs'     => 'alimentation,pharmacie,clinique,facturation',
+    // Factures clients (A4)
+    'facture_conditions' => 'Paiement à réception de facture, par virement, chèque ou espèces.',
+    'facture_pied'       => 'Banque Démo — compte n° NE000 00000 0000000000 00 · RCCM NE-NIM-2026-B-0000 · NIF 1234567/A',
     // Tickets
     'ticket_entete'      => 'Bienvenue !',
     'ticket_pied'        => 'Merci de votre visite — à bientôt !',
@@ -113,16 +116,17 @@ ok('Paramètres par défaut enregistrés (environnement TEST, canal e-MCF simul�
 // 4. Groupes de taxe : nomenclature DGI Niger (codes A à J du MCF) -----------
 $db->exec("INSERT INTO groupes_taxe (code, libelle, taux) VALUES
     ('A', 'Exonéré', 0),
-    ('B', 'Taxable TVA 19 %', 19),
-    ('C', 'Taxable TVA 10 %', 10),
-    ('D', 'Taxable TVA 5 %', 5),
+    ('B', 'TVA taxable 1 (19 %)', 19),
+    ('C', 'TVA taxable 2 (10 %)', 10),
+    ('D', 'TVA taxable 3 (5 %)', 5),
     ('E', 'Taxable TVA 0 %', 0),
-    ('F', 'Exportation', 0),
-    ('G', 'Régime dérogatoire', 0),
-    ('H', 'Impôt synthétique', 0),
-    ('I', 'Consignation', 0),
-    ('J', 'Dépôt', 0)");
-ok('Groupes de taxe A à J (nomenclature MCF Niger)');
+    ('F', 'Exportation de produits taxables', 0),
+    ('G', 'TVA régime dérogatoire', 0),
+    ('H', 'Régime fiscal IS (impôt synthétique)', 0),
+    ('I', 'Consignation d\'emballage', 0),
+    ('J', 'Dépôts', 0),
+    ('K', 'Débours', 0)");
+ok('Groupes de taxe A à K (nomenclature SFE / MCF Niger)');
 
 // 5. Appareils de certification simulés --------------------------------------
 $st = $db->prepare('INSERT INTO dgi_sim_appareils (nim, type, isf, nif, raison_sociale, token_hash) VALUES (?, ?, ?, ?, ?, ?)');
@@ -136,6 +140,7 @@ ok("Dossier d'échange MCF : $dossierMcf");
 // 6. Comptes de test (un par rôle) et personnel soignant ---------------------
 // [nom, prénom, identifiant, mot de passe, PIN, rôle, guichet, fonction personnel, spécialité]
 $comptes = [
+    ['MultiServices', 'Kobi', 'kobi',    'Kobi@2026',   null,   'superadmin', null,        null,         null],
     ['Admin',    'Système',  'admin',    'Admin@2026',  null,   'admin',      null,        null,         null],
     ['Moussa',   'Aïcha',    'aicha',    'Caisse@2026', '1234', 'caissier',   'Caisse 1',  null,         null],
     ['Issoufou', 'Ibrahim',  'ibrahim',  'Caisse@2026', '5678', 'caissier',   'Caisse 2',  null,         null],
@@ -161,7 +166,7 @@ foreach ($comptes as [$nom, $prenom, $login, $mdp, $pin, $role, $guichet, $fonct
     }
 }
 $stP->execute(['Boubacar', 'Amina', 'sage_femme', 'Santé maternelle', null, null]);
-ok(count($comptes) . ' comptes (admin, vendeurs, pharmacien, accueil, médecins, infirmier, laborantin)');
+ok(count($comptes) . ' comptes (éditeur, admin, vendeurs, pharmacien, accueil, médecins, infirmier, laborantin)');
 $adminId = $uid['admin'];
 
 // 7. Alimentation : catégories & produits (codes-barres FICTIFS valides EAN-13)
@@ -360,6 +365,23 @@ foreach ([['pharmacie', 'Pharmacie — comptoir', 'P', '#047857', 1], ['clinique
           ['alimentation', 'Caisse alimentation', 'A', '#b45309', 5]] as $s) $stS->execute($s);
 ok('5 services de file d\'attente (P, C, L, S, A)');
 
+// 12 bis. Factures clients : clients et articles / services (FICTIFS) --------
+$stCl = $db->prepare('INSERT INTO clients (nom, contact, nif, rccm, telephone, email, adresse) VALUES (?, ?, ?, ?, ?, ?, ?)');
+foreach ([
+    ['Société Sahel Bâtiment (démo)', 'M. Issa Garba', '7654321/B', 'NE-NIM-2019-B-1111', '+227 20 11 22 33', 'compta@sahel-batiment.example', 'Route de Tillabéri, Niamey'],
+    ['ONG Santé Pour Tous (démo)',    'Mme Rakia Ali', '2345678/C', null,                 '+227 96 44 55 66', 'admin@spt.example',             'Quartier Yantala, Niamey'],
+    ['École Les Étoiles (démo)',      'Le directeur',  null,        null,                 '+227 90 77 88 99', null,                            'Quartier Lazaret, Niamey'],
+] as $c) $stCl->execute($c);
+$stAr = $db->prepare('INSERT INTO articles (reference, designation, unite, prix_ht, groupe_taxe) VALUES (?, ?, ?, ?, ?)');
+foreach ([
+    ['PREST-01', 'Livraison et installation',          'forfait', 25000, 'B'],
+    ['PREST-02', 'Journée de formation du personnel',  'jour',    75000, 'B'],
+    ['FOURN-01', 'Carton de 12 rames de papier A4',     'carton',  28000, 'B'],
+    ['FOURN-02', 'Kit de premiers secours',             'unité',   18500, 'B'],
+    ['SERV-01',  'Maintenance mensuelle',               'mois',    40000, 'B'],
+] as $a) $stAr->execute($a);
+ok('3 clients et 5 articles / services pour les factures clients');
+
 // 13. Historique de démonstration ---------------------------------------------
 if (!$sansDemo) {
     param_definir('dgi_sim_latence_ms', '0');
@@ -508,6 +530,7 @@ if (!$sansDemo) {
 
 echo "\nInstallation terminée.\n";
 echo "  Ouvrir      : http://localhost:8085/caisse_boutique/\n";
+echo "  Éditeur     : kobi / Kobi@2026   (super administrateur : modules, identité du client)\n";
 echo "  Admin       : admin / Admin@2026\n";
 echo "  Autres comptes (mot de passe Caisse@2026) :\n";
 echo "    aicha, ibrahim, salamatou (caissiers · PIN 1234 / 5678 / 1470)   boubacar (vendeur pharmacie · 3690)   fatima (pharmacien · 2468)\n";

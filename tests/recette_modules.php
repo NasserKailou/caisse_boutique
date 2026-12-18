@@ -194,6 +194,59 @@ try {
     cloturer_ticket($t1['id'], 'termine');
 
     // -----------------------------------------------------------------
+    echo "== 7b. Factures clients : types, HT/TTC, taxe spécifique, ISB, avoirs\n";
+    require_once __DIR__ . '/../includes/facturation.php';
+    require_once __DIR__ . '/../includes/docx.php';
+    $admin = id_utilisateur('admin');
+    $L = fn($d, $q, $p, $g, $ts = 0) => ['designation' => $d, 'quantite' => $q, 'prix' => $p, 'groupe' => $g, 'ts' => $ts];
+    param_definir('certif_canal', 'emcf_sim'); parametres(true);
+    $fa = charger_vente(creer_facture_client(['type' => 'FV', 'mode_prix' => 'HT', 'client' => ['nom' => 'Recette SARL', 'nif' => '12345/P'], 'isb' => 1,
+        'lignes' => [$L('Prestation', 3, 10000, 'B', 500), $L('Fourniture', 2, 5000, 'C'), $L('Exonéré', 3, 1000, 'A')], 'mode_paiement' => 'virement'], $admin));
+    verifier('FV en H.T. : HT 43 000, TVA 6 700, TS 1 500, TTC 51 200', [(int) $fa['total_ht'], (int) $fa['total_tva'], (int) $fa['total_ts'], (int) $fa['total_ttc']] === [43000, 6700, 1500, 51200],
+             "{$fa['total_ht']} / {$fa['total_tva']} / {$fa['total_ts']} / {$fa['total_ttc']}");
+    verifier('ISB 2 % (client avec NIF) sur la base hors I/J/K : 860', (float) $fa['isb_taux'] === 2.0 && (int) $fa['isb_montant'] === 860, "{$fa['isb_taux']} % → {$fa['isb_montant']}");
+    verifier('Facture client certifiée par l\'e-MCF simulé', $fa['statut_dgi'] === 'certifiee', (string) $fa['dgi_message']);
+    $fb = charger_vente(creer_facture_client(['type' => 'FV', 'mode_prix' => 'TTC', 'client' => ['nom' => 'Client sans NIF'], 'isb' => 1,
+        'lignes' => [$L('Article', 2.5, 1190, 'B'), $L('Exonéré', 3.25, 1000, 'A')], 'mode_paiement' => 'credit'], $admin));
+    verifier('FV en T.T.C., quantités décimales : TTC 6 225, ISB 5 % = 288', (int) $fb['total_ttc'] === 6225 && (float) $fb['isb_taux'] === 5.0 && (int) $fb['isb_montant'] === 288,
+             "{$fb['total_ttc']} / {$fb['isb_taux']} / {$fb['isb_montant']}");
+    verifier('Vente à crédit : rien d\'encaissé', (int) $fb['montant_recu'] === 0);
+    verifier('Facture sans client ni NIF acceptée', leve(fn() => creer_facture_client(['type' => 'FV', 'lignes' => [$L('Comptant', 1, 500, 'A')]], $admin)) === null);
+    verifier('NIF sans nom de client refusé', leve(fn() => creer_facture_client(['type' => 'FV', 'client' => ['nif' => '1/P'], 'lignes' => [$L('X', 1, 500, 'A')]], $admin)) !== null);
+    verifier('Export (EV) avec un article du groupe B refusé', leve(fn() => creer_facture_client(['type' => 'EV', 'client' => ['nom' => 'Import SA'], 'lignes' => [$L('X', 1, 100, 'B')]], $admin)) !== null);
+    verifier('Facture sans ligne refusée', leve(fn() => creer_facture_client(['type' => 'FV', 'lignes' => []], $admin)) !== null);
+    $ev = creer_facture_client(['type' => 'EV', 'mode_prix' => 'HT', 'client' => ['nom' => 'Import SA'], 'lignes' => [$L('Export', 3, 20000, 'F'), $L('Exonéré', 2, 1000, 'A')]], $admin);
+    $ft = creer_facture_client(['type' => 'FT', 'client' => ['nom' => 'Acompte SARL'], 'lignes' => [$L('Acompte 30 %', 1, 150000, 'B')]], $admin);
+    $et = creer_facture_client(['type' => 'ET', 'client' => ['nom' => 'Import SA'], 'lignes' => [$L('Acompte export', 1, 50000, 'H')]], $admin);
+    foreach ([$ev => ['EV', 'EA'], $ft => ['FT', 'FA'], $et => ['ET', 'EA']] as $id => [$tOrig, $tAvoir]) {
+        $o = charger_vente($id);
+        $av = charger_vente(creer_avoir($id, motif_annulation('Erreur de saisie', 'recette'), $admin));
+        verifier("$tOrig {$o['numero']} certifiée, annulée par un avoir $tAvoir certifié", $o['type'] === $tOrig && $o['statut_dgi'] === 'certifiee'
+                 && $av['type'] === $tAvoir && $av['statut_dgi'] === 'certifiee' && (int) $av['total_ttc'] === (int) $o['total_ttc'], "{$av['type']} {$av['statut_dgi']} {$av['dgi_message']}");
+    }
+    verifier('Numérotation propre à chaque type (EV-…)', str_starts_with(charger_vente($ev)['numero'], 'EV-'));
+    verifier('Motif « autre » sans précision refusé', leve(fn() => motif_annulation('autre', '')) !== null);
+    verifier('Motif vide refusé', leve(fn() => motif_annulation('', '')) !== null);
+    // Canal MCF simulé : TS, débours (K) et ISB
+    param_definir('certif_canal', 'mcf_sim'); parametres(true);
+    $m = charger_vente(creer_facture_client(['type' => 'FV', 'mode_prix' => 'HT', 'client' => ['nom' => 'MCF Client', 'nif' => '999/P'], 'isb' => 1,
+        'lignes' => [$L('Boisson', 3, 1000, 'B', 100), $L('Débours', 2, 5000, 'K')]], $admin));
+    verifier('MCF simulé : FV avec TS et débours certifiée, ISB hors groupe K (60)', $m['statut_dgi'] === 'certifiee' && (int) $m['isb_montant'] === 60, "{$m['statut_dgi']} {$m['isb_montant']} {$m['dgi_message']}");
+    $mev = creer_facture_client(['type' => 'EV', 'client' => ['nom' => 'Export MCF'], 'lignes' => [$L('Export', 2, 3000, 'F')]], $admin);
+    verifier('MCF simulé : avoir EA d\'une EV certifié', charger_vente(creer_avoir($mev, 'Erreur de saisie', $admin))['statut_dgi'] === 'certifiee');
+    param_definir('certif_canal', 'emcf_sim'); parametres(true);
+    verifier('Montant en lettres (80 000 / 41 245)', montant_en_lettres(80000) === 'Quatre-vingt mille francs CFA' && montant_en_lettres(41245) === 'Quarante-et-un mille deux cent quarante-cinq francs CFA',
+             montant_en_lettres(80000) . ' | ' . montant_en_lettres(41245));
+    $docx = docx_facture_client($fa, null)->contenu();
+    $zipF = tempnam(sys_get_temp_dir(), 'dx');
+    file_put_contents($zipF, $docx);
+    $zip = new ZipArchive();
+    $xmlOk = $zip->open($zipF) === true && @simplexml_load_string((string) $zip->getFromName('word/document.xml')) !== false;
+    if ($xmlOk) $zip->close();
+    @unlink($zipF);
+    verifier('Export Word (.docx) bien formé', $xmlOk);
+
+    // -----------------------------------------------------------------
     echo "== 8. Inaltérabilité\n";
     $c = verifier_chaine();
     verifier("Chaîne SHA-256 intacte ({$c['total']} documents)", $c['ok'], implode(' | ', array_slice($c['erreurs'], 0, 3)));

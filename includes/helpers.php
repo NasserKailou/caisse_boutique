@@ -196,6 +196,34 @@ function audit(string $action, string $details = ''): void
  * Prochain numéro de facture, sans trou ni doublon.
  * À appeler DANS une transaction (verrou FOR UPDATE sur la séquence).
  */
+// ---------------------------------------------------------------------
+//  Types de facture normalisés (SFE Niger)
+// ---------------------------------------------------------------------
+const TYPES_FACTURE = [
+    'FV' => 'Facture de vente',
+    'FT' => "Facture d'acompte",
+    'FA' => "Facture d'avoir",
+    'EV' => "Facture de vente à l'exportation",
+    'ET' => "Facture d'acompte à l'exportation",
+    'EA' => "Facture d'avoir à l'exportation",
+];
+/** Groupes de taxe admis sur une facture à l'exportation. */
+const GROUPES_EXPORT = ['A', 'F', 'H'];
+/** Groupes hors base du précompte ISB (consignation, dépôts, débours). */
+const GROUPES_HORS_ISB = ['I', 'J', 'K'];
+
+function libelle_type_facture(string $t): string { return TYPES_FACTURE[$t] ?? $t; }
+/** Avoir (FA ou EA) : montants négatifs dans les états. */
+function est_avoir(?string $t): bool { return $t === 'FA' || $t === 'EA'; }
+/** Facture de vente ou d'acompte, nationale ou à l'exportation. */
+function est_type_vente(?string $t): bool { return in_array($t, ['FV', 'FT', 'EV', 'ET'], true); }
+function est_export(?string $t): bool { return in_array($t, ['EV', 'ET', 'EA'], true); }
+/** Type de l'avoir qui annule une facture : EA pour l'exportation, FA sinon. */
+function type_avoir_pour(string $t): string { return est_export($t) ? 'EA' : 'FA'; }
+/** Fragments SQL réutilisables. */
+function sql_types_avoir(string $col = 'v.type'): string { return "$col IN ('FA','EA')"; }
+function sql_types_vente(string $col = 'v.type'): string { return "$col IN ('FV','FT','EV','ET')"; }
+
 function prochain_numero(string $type): string
 {
     return prochain_code($type, true);
@@ -287,7 +315,8 @@ function operateurs_mobile_money(): array
 function libelle_paiement(string $mode): string
 {
     return ['especes' => 'Espèces', 'mobile_money' => 'Mobile Money', 'carte' => 'Carte bancaire',
-            'cheque' => 'Chèque', 'tiers_payant' => 'Tiers payant'][$mode] ?? $mode;
+            'cheque' => 'Chèque', 'virement' => 'Virement bancaire', 'credit' => 'À crédit (à régler)',
+            'tiers_payant' => 'Tiers payant'][$mode] ?? $mode;
 }
 
 /** Taux en pourcentage : 80 % · 12,5 % */
@@ -334,7 +363,7 @@ function nom_patient(array $p): string
 /** Libellé de module (alimentation, pharmacie, clinique). */
 function libelle_module(string $m): string
 {
-    return ['alimentation' => 'Alimentation', 'pharmacie' => 'Pharmacie', 'clinique' => 'Clinique'][$m] ?? $m;
+    return ['alimentation' => 'Alimentation', 'pharmacie' => 'Pharmacie', 'clinique' => 'Clinique', 'facturation' => 'Factures clients'][$m] ?? $m;
 }
 
 /** Valeur décimale saisie en français (« 12,5 ») ou vide → null. */

@@ -74,7 +74,7 @@ try {
             if (!$post) break;
             $id = (int) (corps_json()['id'] ?? 0);
             $v  = charger_vente($id);
-            if (!$v || ($v['vendeur_id'] != $u['id'] && $u['role'] !== 'admin')) {
+            if (!$v || ($v['vendeur_id'] != $u['id'] && !role_admin($u['role']))) {
                 json_reponse(['ok' => false, 'message' => 'Vente introuvable.'], 404);
             }
             json_reponse(['ok' => true, 'vente' => resume_vente(certifier_vente($id))]);
@@ -82,9 +82,9 @@ try {
         case 'journee':
             $db = getDB();
             // Encaissé net : factures moins avoirs émis par ce caissier aujourd'hui
-            $st = $db->prepare("SELECT mode_paiement, SUM(type = 'FV') nb,
-                                       COALESCE(SUM(CASE WHEN type = 'FA' THEN -part_patient ELSE part_patient END), 0) total,
-                                       COALESCE(SUM(CASE WHEN type = 'FA' THEN -part_assureur ELSE part_assureur END), 0) assureur
+            $st = $db->prepare("SELECT mode_paiement, SUM(type IN ('FV','FT','EV','ET')) nb,
+                                       COALESCE(SUM(CASE WHEN type IN ('FA','EA') THEN -part_patient ELSE part_patient END), 0) total,
+                                       COALESCE(SUM(CASE WHEN type IN ('FA','EA') THEN -part_assureur ELSE part_assureur END), 0) assureur
                                 FROM ventes WHERE vendeur_id = :u AND module = :m AND DATE(created_at) = CURDATE() GROUP BY mode_paiement");
             $st->execute([':u' => $u['id'], ':m' => $module]);
             $modes = $st->fetchAll();
@@ -224,7 +224,7 @@ try {
             $motif = texte_ou_null($d['motif'] ?? null, 255);
             if ($motif === null || mb_strlen($motif) < 3) throw new VenteException('Indiquez le motif de l\'annulation.');
             $v = charger_vente((int) ($d['id'] ?? 0));
-            if (!$v || $v['type'] !== 'FV' || $v['module'] !== $module) json_reponse(['ok' => false, 'message' => 'Facture introuvable.'], 404);
+            if (!$v || !est_type_vente($v['type']) || $v['module'] !== $module) json_reponse(['ok' => false, 'message' => 'Facture introuvable.'], 404);
             $avoirId = creer_avoir((int) $v['id'], $motif, $u['id']);
             json_reponse(['ok' => true, 'vente' => resume_vente(charger_vente($avoirId))]);
 

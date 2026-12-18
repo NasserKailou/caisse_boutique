@@ -44,7 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 if (!empty($_GET['id'])) {
     $v = charger_vente((int) $_GET['id']);
     if (!$v) rediriger('admin/ventes.php');
-    $estAvoir = $v['type'] === 'FA';
+    $estAvoir = est_avoir($v['type']);
     $annulables = $estAvoir ? [] : lignes_annulables((int) $v['id']);
     $stA = $db->prepare('SELECT id, numero, total_ttc, statut_dgi, motif_avoir, created_at FROM ventes WHERE vente_origine_id = ? ORDER BY id');
     $stA->execute([$v['id']]);
@@ -165,10 +165,10 @@ elseif ($dgi !== 'nc') { $where[] = 'DATE(v.created_at) BETWEEN ? AND ?'; array_
 if ($vend) { $where[] = 'v.vendeur_id = ?'; $args[] = $vend; }
 if ($mod) { $where[] = 'v.module = ?'; $args[] = $mod; }
 if ($dgi === 'nc') $where[] = "v.statut_dgi <> 'certifiee'";
-if (in_array($type, ['FV', 'FA'], true)) { $where[] = 'v.type = ?'; $args[] = $type; }
+if (isset(TYPES_FACTURE[$type])) { $where[] = 'v.type = ?'; $args[] = $type; }
 $w = $where ? implode(' AND ', $where) : '1=1';
 
-$st = $db->prepare("SELECT COUNT(*) n, COALESCE(SUM(CASE v.type WHEN 'FA' THEN -v.total_ttc ELSE v.total_ttc END),0) ca FROM ventes v WHERE $w");
+$st = $db->prepare("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN v.type IN ('FA','EA') THEN -v.total_ttc ELSE v.total_ttc END),0) ca FROM ventes v WHERE $w");
 $st->execute($args);
 $agg = $st->fetch();
 $st = $db->prepare("SELECT v.*, u.prenom FROM ventes v JOIN utilisateurs u ON u.id = v.vendeur_id WHERE $w ORDER BY v.id DESC LIMIT $parPage OFFSET " . (($page - 1) * $parPage));
@@ -192,7 +192,7 @@ layout_debut('Factures certifiées', 'ventes', $actions);
         <select class="form-select" id="module" name="module"><option value="">Toutes</option>
             <?php foreach (MODULES as $k => [$lib]): ?><option value="<?= $k ?>" <?= $mod === $k ? 'selected' : '' ?>><?= e($lib) ?></option><?php endforeach; ?></select></div>
     <div><label class="form-label" for="type">Type</label>
-        <select class="form-select" id="type" name="type"><option value="">Tous</option><option value="FV" <?= $type === 'FV' ? 'selected' : '' ?>>Factures</option><option value="FA" <?= $type === 'FA' ? 'selected' : '' ?>>Avoirs</option></select></div>
+        <select class="form-select" id="type" name="type"><option value="">Tous</option><?php foreach (TYPES_FACTURE as $tc => $tl): ?><option value="<?= $tc ?>" <?= $type === $tc ? 'selected' : '' ?>><?= e("$tc — $tl") ?></option><?php endforeach; ?></select></div>
     <div><label class="form-label" for="dgi">Certification</label>
         <select class="form-select" id="dgi" name="dgi"><option value="">Toutes</option><option value="nc" <?= $dgi === 'nc' ? 'selected' : '' ?>>Non certifiées</option></select></div>
     <div class="flex-grow-1"><label class="form-label" for="q">N° facture, code DGI, client</label><input class="form-control" id="q" name="q" value="<?= e($q) ?>"></div>
@@ -207,12 +207,12 @@ layout_debut('Factures certifiées', 'ventes', $actions);
         <?php foreach ($ventes as $v): ?>
             <tr>
                 <td><a class="mono fw-semibold" href="?id=<?= (int) $v['id'] ?>"><?= e($v['numero']) ?></a>
-                    <?php if ($v['type'] === 'FA'): ?><span class="pastille pastille-attente">Avoir</span><?php elseif ($v['avoir_id']): ?><span class="pastille pastille-neutre">Annulée</span><?php endif; ?></td>
+                    <?php if (est_avoir($v['type'])): ?><span class="pastille pastille-attente">Avoir</span><?php elseif ($v['avoir_id']): ?><span class="pastille pastille-neutre">Annulée</span><?php endif; ?></td>
                 <td><?= pastille_module($v['module']) ?></td>
                 <td class="small text-nowrap"><?= e(fmt_date($v['created_at'])) ?></td>
                 <td><?= e($v['prenom']) ?></td>
                 <td><?= e(libelle_paiement($v['mode_paiement'])) ?></td>
-                <td class="num fw-bold"><?= $v['type'] === 'FA' ? '−' : '' ?><?= money($v['total_ttc'], false) ?></td>
+                <td class="num fw-bold"><?= est_avoir($v['type']) ? '−' : '' ?><?= money($v['total_ttc'], false) ?></td>
                 <td><?= pastille_dgi($v['statut_dgi']) ?></td>
                 <td class="mono small"><?= e(code_dgi_affiche($v['dgi_code'])) ?: '<span class="text-secondary">' . e(mb_strimwidth((string) $v['dgi_message'], 0, 50, '…')) . '</span>' ?></td>
             </tr>

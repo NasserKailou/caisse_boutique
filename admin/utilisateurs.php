@@ -1,13 +1,21 @@
 <?php
 /**
- * Utilisateurs : deux profils seulement.
- *  - Administrateur : tout le paramétrage (identifiant + mot de passe).
- *  - Vendeur : caisse uniquement, connexion rapide par code PIN à 4 chiffres.
+ * Utilisateurs et profils (voir includes/roles.php).
+ * Le profil « super administrateur » (compte de l'éditeur) n'est proposé, et ses comptes ne sont
+ * modifiables, que par un super administrateur.
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
 $moi = exiger_perm('admin');
 $db  = getDB();
+$estSuper = peut('superadmin');
+$rolesProposes = $estSuper ? ROLES : array_diff_key(ROLES, ['superadmin' => 1]);
+/** Un administrateur ne peut ni voir en modification ni modifier un compte du super administrateur. */
+$roleDe = function (int $id) use ($db): ?string {
+    $st = $db->prepare('SELECT role FROM utilisateurs WHERE id = ?');
+    $st->execute([$id]);
+    return $st->fetchColumn() ?: null;
+};
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verifier();
@@ -15,7 +23,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $nom    = mb_substr(trim((string) ($_POST['nom'] ?? '')), 0, 100);
     $prenom = mb_substr(trim((string) ($_POST['prenom'] ?? '')), 0, 100);
     $login  = mb_strtolower(trim((string) ($_POST['username'] ?? '')));
-    $role   = array_key_exists($_POST['role'] ?? '', ROLES) ? $_POST['role'] : 'caissier';
+    $role   = array_key_exists($_POST['role'] ?? '', $rolesProposes) ? $_POST['role'] : 'caissier';
+    if ($id && !$estSuper && $roleDe($id) === 'superadmin') {
+        flash('Ce compte appartient à l\'éditeur du logiciel : seul un super administrateur peut le modifier.', 'danger');
+        rediriger('admin/utilisateurs.php');
+    }
     $guichet = mb_substr(trim((string) ($_POST['guichet'] ?? '')), 0, 30) ?: null;
     $mdp    = (string) ($_POST['password'] ?? '');
     $pin    = trim((string) ($_POST['pin'] ?? ''));
@@ -30,14 +42,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // autorisé (comptes de test) mais signalé
         flash('Code PIN très courant : pensez à le changer en production.', 'warning');
     }
-    if (!$id && $role !== 'admin' && $pin === '')             $erreurs[] = 'Un compte du personnel doit avoir un code PIN (connexion rapide « Personnel »).';
-    if ($id === $moi['id'] && (!$actif || $role !== 'admin'))  $erreurs[] = 'Vous ne pouvez pas désactiver ni rétrograder votre propre compte.';
-    if ($id && ($role !== 'admin' || !$actif)) {
-        $st = $db->prepare("SELECT COUNT(*) FROM utilisateurs WHERE role = 'admin' AND actif = 1 AND id <> ?");
+    if (!$id && !role_admin($role) && $pin === '')             $erreurs[] = 'Un compte du personnel doit avoir un code PIN (connexion rapide « Personnel »).';
+    if ($id === $moi['id'] && (!$actif || $role !== $moi['role']))  $erreurs[] = 'Vous ne pouvez pas désactiver ni rétrograder votre propre compte.';
+    if ($id && (!role_admin($role) || !$actif)) {
+        $st = $db->prepare("SELECT COUNT(*) FROM utilisateurs WHERE role IN ('admin', 'superadmin') AND actif = 1 AND id <> ?");
         $st->execute([$id]);
-        $st2 = $db->prepare('SELECT role FROM utilisateurs WHERE id = ?');
-        $st2->execute([$id]);
-        if ($st2->fetchColumn() === 'admin' && (int) $st->fetchColumn() === 0) $erreurs[] = 'Il doit rester au moins un administrateur actif.';
+        if (role_admin((string) $roleDe($id)) && (int) $st->fetchColumn() === 0) $erreurs[] = 'Il doit rester au moins un administrateur actif.';
     }
 
     if ($erreurs) {
@@ -71,9 +81,13 @@ if ($edit) {
     $st = $db->prepare('SELECT * FROM utilisateurs WHERE id = ?');
     $st->execute([$edit]);
     $f = $st->fetch() ?: $f;
+    if ($f['role'] === 'superadmin' && !$estSuper) {
+        flash('Ce compte appartient à l\'éditeur du logiciel : seul un super administrateur peut le modifier.', 'warning');
+        rediriger('admin/utilisateurs.php');
+    }
 }
 $users = $db->query("SELECT u.*, (SELECT COUNT(*) FROM ventes v WHERE v.vendeur_id = u.id AND DATE(v.created_at) = CURDATE()) ventes_jour
-                     FROM utilisateurs u ORDER BY FIELD(u.role, 'admin', 'caissier', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), u.prenom")->fetchAll();
+                     FROM utilisateurs u ORDER BY FIELD(u.role, 'superadmin', 'admin', 'caissier', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), u.prenom")->fetchAll();
 
 layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?edit=0"><i class="bi bi-person-plus me-1" aria-hidden="true"></i>Nouvel utilisateur</a>');
 ?>
@@ -88,12 +102,12 @@ layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?
                     <tr class="<?= $x['actif'] ? '' : 'text-secondary' ?>">
                         <td class="fw-semibold"><?= e($x['prenom'] . ' ' . $x['nom']) ?><?= $x['id'] == $moi['id'] ? ' <span class="pastille pastille-neutre">vous</span>' : '' ?></td>
                         <td class="mono"><?= e($x['username']) ?></td>
-                        <td><span class="pastille <?= $x['role'] === 'admin' ? 'pastille-attente' : 'pastille-ok' ?>"><?= e(role_libelle($x['role'])) ?></span><?= $x['guichet'] ? ' <span class="small text-secondary">' . e($x['guichet']) . '</span>' : '' ?>
+                        <td><span class="pastille <?= role_admin($x['role']) ? 'pastille-attente' : 'pastille-ok' ?>"><?= e(role_libelle($x['role'])) ?></span><?= $x['guichet'] ? ' <span class="small text-secondary">' . e($x['guichet']) . '</span>' : '' ?>
                             <?= $x['actif'] ? '' : '<span class="pastille pastille-ko">Désactivé</span>' ?></td>
                         <td><?= $x['pin'] ? '<i class="bi bi-grid-3x3-gap-fill text-success" aria-hidden="true"></i> PIN' : '<span class="text-secondary">mot de passe</span>' ?></td>
                         <td class="small"><?= e(fmt_date($x['derniere_connexion'])) ?></td>
                         <td class="num"><?= (int) $x['ventes_jour'] ?></td>
-                        <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="?edit=<?= (int) $x['id'] ?>"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Modifier</a></td>
+                        <td class="text-end"><?php if ($x['role'] === 'superadmin' && !$estSuper): ?><span class="small text-secondary">Compte de l'éditeur</span><?php else: ?><a class="btn btn-sm btn-outline-secondary" href="?edit=<?= (int) $x['id'] ?>"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Modifier</a><?php endif; ?></td>
                     </tr>
                 <?php endforeach; ?>
                 </tbody>
@@ -110,7 +124,7 @@ layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?
                 <div class="row g-2 mb-3">
                     <div class="col-7"><label class="form-label" for="role">Profil</label>
                         <select class="form-select" id="role" name="role">
-                            <?php foreach (ROLES as $r => $lib): ?><option value="<?= $r ?>" <?= $f['role'] === $r ? 'selected' : '' ?>><?= e($lib) ?></option><?php endforeach; ?>
+                            <?php foreach ($rolesProposes as $r => $lib): ?><option value="<?= $r ?>" <?= $f['role'] === $r ? 'selected' : '' ?>><?= e($lib) ?></option><?php endforeach; ?>
                         </select>
                         <div class="form-text">Les droits de chaque profil sont décrits dans la documentation (rôles et permissions).</div></div>
                     <div class="col-5"><label class="form-label" for="guichet">Guichet / poste</label>

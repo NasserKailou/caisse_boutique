@@ -50,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // Connexion rapide par PIN : tout le personnel sauf l'administrateur
-$caissiers = $db->query("SELECT id, prenom, nom, role FROM utilisateurs WHERE actif = 1 AND role <> 'admin' AND pin IS NOT NULL
+$caissiers = $db->query("SELECT id, prenom, nom, role FROM utilisateurs WHERE actif = 1 AND role NOT IN ('admin', 'superadmin') AND pin IS NOT NULL
                          ORDER BY FIELD(role, 'caissier', 'vendeur', 'pharmacien', 'accueil', 'medecin', 'infirmier', 'laborantin'), prenom")->fetchAll();
 $logo = logo_url();
 $nomBoutique = param('boutique_nom', APP_NOM);

@@ -383,10 +383,11 @@ $titre = ($pharma ? 'Comptoir pharmacie' : 'Caisse') . ($encaisser ? '' : ' — 
             <div class="modal-body">
                 <p class="text-secondary">Une <strong>facture d'avoir</strong> du même montant est émise et certifiée ; les articles reviennent en stock. Une facture certifiée n'est jamais supprimée.</p>
                 <label for="annul-motif" class="form-label">Motif *</label>
-                <select id="annul-motif-type" class="form-select mb-2" aria-label="Motif type">
-                    <option>Erreur de saisie</option><option>Retour de marchandise</option><option>Client a renoncé à l'achat</option><option>Erreur de prix ou de quantité</option><option value="">Autre…</option>
+                <select id="annul-motif-type" class="form-select mb-2" aria-label="Motif de l'annulation">
+                    <option value="" selected disabled>— Choisir le motif —</option><option>Erreur de saisie</option><option>Retour de marchandise</option><option>Client a renoncé à l'achat</option><option>Erreur de prix ou de quantité</option><option>Facture établie au mauvais client</option><option value="autre">Autre (préciser)</option>
                 </select>
-                <input id="annul-motif" class="form-control" maxlength="255" placeholder="Précisez le motif" hidden>
+                <input id="annul-motif" class="form-control" maxlength="200" placeholder="Précision (facultatif ; obligatoire pour « Autre »)" aria-label="Précision du motif">
+                <div class="form-text">Le motif est imprimé sur la facture d'avoir et enregistré au journal.</div>
                 <div class="alert alert-danger mt-3 mb-0" id="annul-erreur" role="alert" hidden></div>
             </div>
             <div class="modal-footer">

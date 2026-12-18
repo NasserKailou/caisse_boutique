@@ -5,7 +5,7 @@
  * ============================================================================
  *  Lit un fichier <facture>.txt déposé dans le dossier d'échange, le contrôle
  *  comme le ferait le MCF, puis écrit :
- *     <facture>.rep  « cptType,cptTotal,FV|FA,AAAAMMJJHHMMSS,NIM,NIF,SIGNATURE »
+ *     <facture>.rep  « cptType,cptTotal,TYPE,AAAAMMJJHHMMSS,NIM,NIF,SIGNATURE »
  *     <facture>.err  message d'erreur (même style que le vrai MCF)
  *
  *  Sert à tester tout le circuit MCF SANS le boîtier :
@@ -74,9 +74,9 @@ final class McfSimulateur
         if ($f['nif'] !== $appareil['nif'])     throw new McfSimRejet('Le NIF ne correspond pas au MCF.');
 
         $refOrigine = null;
-        if ($f['type'] === 'FA') {
+        if (est_avoir($f['type'])) {
             if (!$f['rf'])                      throw new McfSimRejet('Facture d\'avoir sans référence (#RF) de la facture d\'origine.');
-            $origine = $this->factureOrigine($appareil, $f['rf']);
+            $origine = $this->factureOrigine($appareil, $f['rf'], $f['type'] === 'EA' ? ['EV', 'ET'] : ['FV', 'FT']);
             if (!$origine)                      throw new McfSimRejet("Facture d'origine introuvable : {$f['rf']}.");
             $deja = $this->dejaAnnule($origine['code_dgi']);
             if ($deja + $f['total'] > (float) $origine['total_ttc'] + 1) {
@@ -95,7 +95,7 @@ final class McfSimulateur
             if ($st->fetchColumn()) {
                 throw new McfSimRejet("La facture {$f['fn']} est déjà certifiée.");
             }
-            $col     = $f['type'] === 'FA' ? 'compteur_fa' : 'compteur_fv';
+            $col     = 'compteur_' . strtolower($f['type']);       // type contrôlé par analyser()
             $cptType = (int) $a[$col] + 1;
             $cptTot  = (int) $a['compteur_total'] + 1;
             $this->db->prepare("UPDATE dgi_sim_appareils SET compteur_total = :t, $col = :c WHERE nim = :n")
@@ -107,11 +107,11 @@ final class McfSimulateur
             $signature = 'SIMU' . self::base32(substr($hmac, 0, 25), 20);
 
             $this->db->prepare("INSERT INTO dgi_sim_factures (uid, nim, nif, type, reference, reference_origine, payload,
-                                  total_ht, total_tva, total_ttc, statut, code_dgi, compteurs, signature, confirmed_at)
-                                VALUES (:uid, :nim, :nif, :t, :r, :ro, :p, :ht, :tva, :ttc, 'confirmee', :c, :k, :s, :d)")
+                                  total_ht, total_tva, total_ttc, total_ts, total_isb, statut, code_dgi, compteurs, signature, confirmed_at)
+                                VALUES (:uid, :nim, :nif, :t, :r, :ro, :p, :ht, :tva, :ttc, :ts, :isb, 'confirmee', :c, :k, :s, :d)")
                      ->execute([':uid' => DgiSimulateur::uuid(), ':nim' => $a['nim'], ':nif' => $a['nif'], ':t' => $f['type'],
                                 ':r' => mb_substr($f['fn'], 0, 40), ':ro' => $refOrigine, ':p' => $contenu,
-                                ':ht' => $f['ht'], ':tva' => $f['tva'], ':ttc' => $f['total'], ':c' => $signature,
+                                ':ht' => $f['ht'], ':tva' => $f['tva'], ':ttc' => $f['total'], ':ts' => $f['ts'], ':isb' => $f['isb'], ':c' => $signature,
                                 ':k' => "$cptType/$cptTot {$f['type']}", ':s' => $hmac,
                                 // même horodatage que celui signé (la vérification recalcule la signature)
                                 ':d' => DateTime::createFromFormat('YmdHis', $date)->format('Y-m-d H:i:s')]);
@@ -127,7 +127,8 @@ final class McfSimulateur
     private function analyser(string $contenu): array
     {
         $f = ['op' => '', 'nif' => '', 'type' => '', 'isf' => '', 'fn' => '', 'rf' => null,
-              'lignes' => [], 'paiements' => 0, 'total' => 0.0, 'ht' => 0.0, 'tva' => 0.0];
+              'lignes' => [], 'paiements' => 0, 'total' => 0.0, 'ht' => 0.0, 'tva' => 0.0, 'ts' => 0.0, 'isb' => 0.0,
+              'mode' => '', 'isb_taux' => 0.0];
         $groupes = groupes_taxe();
         $parGroupe = [];
         foreach (preg_split('/\r?\n/', $contenu) as $n => $l) {
@@ -140,6 +141,8 @@ final class McfSimulateur
             elseif (str_starts_with($l, '#ISF'))      $f['isf'] = substr($l, 4);
             elseif (str_starts_with($l, '#FN'))       $f['fn'] = substr($l, 3);
             elseif (str_starts_with($l, '#RF'))       $f['rf'] = substr($l, 3);
+            elseif (str_starts_with($l, '#VT'))       $f['mode'] = substr($l, 3);
+            elseif (str_starts_with($l, '#ISB'))      $f['isb_taux'] = (float) substr($l, 4);
             elseif (str_starts_with($l, '#E'))        {
                 if (!preg_match('/^#E([A-Z])(\d+)$/', $l, $m)) {
                     throw new McfSimRejet("Erreur de format de fichier! Règlement invalide. Ligne#$no Les données:$l");
@@ -149,7 +152,8 @@ final class McfSimulateur
             elseif (str_starts_with($l, '%'))         {
                 $p = explode('^', substr($l, 1));
                 if (count($p) < 5 || !preg_match('/^([A-Z])(\d+(?:\.\d+)?)%$/', $p[1], $g)
-                    || !ctype_digit($p[2]) || (int) $p[2] <= 0 || !is_numeric($p[3]) || (float) $p[3] <= 0 || !ctype_digit($p[4])) {
+                    || !ctype_digit($p[2]) || (int) $p[2] <= 0 || !is_numeric($p[3]) || (float) $p[3] <= 0 || !ctype_digit($p[4])
+                    || (isset($p[5]) && !ctype_digit($p[5]))) {
                     throw new McfSimRejet("Erreur de format de fichier! Le champ «Description PLU» doit contenir un article LineTotal valide. (% <PLUITEMS ^> ...). Ligne#$no Les données:$l");
                 }
                 if (!isset($groupes[$g[1]]) || abs((float) $groupes[$g[1]]['taux'] - (float) $g[2]) > 0.001) {
@@ -158,21 +162,33 @@ final class McfSimulateur
                 if (abs((float) $p[3] * (int) $p[4] - (int) $p[2]) > 1) {
                     throw new McfSimRejet("Total de ligne incohérent (quantité × prix ≠ total). Ligne#$no Les données:$l");
                 }
+                if (str_starts_with($f['type'], 'E') && !in_array($g[1], GROUPES_EXPORT, true)) {
+                    throw new McfSimRejet("Groupe {$g[1]} non admis sur une facture à l'exportation. Ligne#$no");
+                }
+                $f['ts'] += round((int) ($p[5] ?? 0) * (float) $p[3]);
                 $parGroupe[$g[1]] = ($parGroupe[$g[1]] ?? 0) + (int) $p[2];
                 $f['lignes'][] = $p;
             }
         }
-        if (!in_array($f['type'], ['FV', 'FA'], true)) throw new McfSimRejet('Type de facture (#RT) invalide : FV ou FA attendu.');
+        if (!isset(TYPES_FACTURE[$f['type']]))         throw new McfSimRejet('Type de facture (#RT) invalide : FV, FT, FA, EV, ET ou EA attendu.');
+        if (!in_array($f['mode'], ['TTC', 'HT'], true)) throw new McfSimRejet('Mode de prix (#VTTTC ou #VTHT) manquant.');
+        if (!in_array($f['isb_taux'], [0.0, 2.0, 5.0], true)) throw new McfSimRejet('Précompte ISB (#ISB) : taux de 2 ou 5 attendu.');
         if ($f['nif'] === '' || $f['isf'] === '')      throw new McfSimRejet('NIF (#NIF) ou ISF (#ISF) manquant.');
         if ($f['fn'] === '')                           throw new McfSimRejet('Numéro de facture (#FN) manquant.');
         if ($f['op'] === '')                           throw new McfSimRejet('Opérateur (@1) manquant.');
         if (!$f['lignes'])                             throw new McfSimRejet('La facture ne contient aucun article.');
-        foreach ($parGroupe as $code => $ttc) {
-            $ht = round($ttc / (1 + (float) $groupes[$code]['taux'] / 100));
+        $baseIsb = 0.0;
+        foreach ($parGroupe as $code => $montant) {
+            $taux = (float) $groupes[$code]['taux'];
+            if ($f['mode'] === 'HT') { $ht = $montant; $ttc = $ht + round($ht * $taux / 100); }
+            else                     { $ttc = $montant; $ht = round($ttc / (1 + $taux / 100)); }
+            if (!in_array($code, GROUPES_HORS_ISB, true)) $baseIsb += $ht;
             $f['ht'] += $ht; $f['tva'] += $ttc - $ht; $f['total'] += $ttc;
         }
-        if (abs($f['paiements'] - $f['total']) > 1) {
-            throw new McfSimRejet("Le total des règlements ({$f['paiements']}) diffère du total de la facture ({$f['total']}).");
+        $f['total'] += $f['ts'];
+        $f['isb'] = round($baseIsb * $f['isb_taux'] / 100);
+        if (abs($f['paiements'] - ($f['total'] + $f['isb'])) > 1) {
+            throw new McfSimRejet("Le total des règlements ({$f['paiements']}) diffère du net à payer (" . ($f['total'] + $f['isb']) . ').');
         }
         return $f;
     }
@@ -184,12 +200,13 @@ final class McfSimulateur
         return $st->fetch() ?: null;
     }
 
-    /** #RF<NIM>-<cptType>-<cptTotal> → FV certifiée correspondante. */
-    private function factureOrigine(array $a, string $rf): ?array
+    /** #RF<NIM>-<cptType>-<cptTotal> → facture certifiée correspondante (types d'origine admis). */
+    private function factureOrigine(array $a, string $rf, array $types): ?array
     {
         if (!preg_match('/^(.+)-(\d+)-(\d+)$/', $rf, $m)) return null;
-        $st = $this->db->prepare("SELECT * FROM dgi_sim_factures WHERE nim = :n AND type = 'FV' AND statut = 'confirmee' AND compteurs = :k");
-        $st->execute([':n' => $a['nim'], ':k' => "{$m[2]}/{$m[3]} FV"]);
+        $k = array_map(fn($t) => "{$m[2]}/{$m[3]} $t", $types);
+        $st = $this->db->prepare("SELECT * FROM dgi_sim_factures WHERE nim = :n AND statut = 'confirmee' AND compteurs IN (:k1, :k2)");
+        $st->execute([':n' => $a['nim'], ':k1' => $k[0], ':k2' => $k[1]]);
         return $st->fetch() ?: null;
     }
 

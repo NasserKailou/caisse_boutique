@@ -14,17 +14,18 @@
  *  Fichier .txt (une instruction par ligne) :
  *    @1<opérateur>                     opérateur de caisse
  *    #NIF<nif>                         NIF de l'émetteur
- *    #RTFV | #RTFA                     type : facture de vente / d'avoir
+ *    #RT<type>                         FV vente, FT acompte, FA avoir ; EV / ET / EA à l'exportation
  *    #CNOM.. #CTEL.. #CNIF.. #CADD..   client
- *    #VTTTC                            prix exprimés TTC
+ *    #VTTTC | #VTHT                    prix exprimés TTC ou HT
+ *    #ISB<taux>                        précompte ISB (2 ou 5) — format à confirmer avec le pilote
  *    #ISF<identifiant MCF>
  *    #FN<numéro de facture>
- *    #RF<NIM>-<cptType>-<cptTotal>     (FA) référence de la FV annulée
- *    %<libellé>^<groupe><taux>%^<total ligne>^<qté>^<prix unitaire>
+ *    #RF<NIM>-<cptType>-<cptTotal>     (FA / EA) référence de la facture annulée
+ *    %<libellé>^<groupe><taux>%^<total ligne>^<qté>^<prix unitaire>[^<taxe spécifique unitaire>]
  *    #E<code paiement><montant>        E espèces, M mobile, C carte, D chèque, V transfert / tiers payant
  *    :B … :H <texte>                   lignes de commentaire imprimées
  *
- *  Fichier .rep : « cptType,cptTotal,FV|FA,AAAAMMJJHHMMSS,NIM,NIF,SIGNATURE »
+ *  Fichier .rep : « cptType,cptTotal,TYPE,AAAAMMJJHHMMSS,NIM,NIF,SIGNATURE »
  *  (signature = code SECeF/DGI, 24 caractères ; QR : F;NIM;SIGNATURE;NIF;DATE)
  * ============================================================================
  */
@@ -44,6 +45,8 @@ const MCF_CODES_PAIEMENT = [
     'mobile_money' => 'M',
     'carte'        => 'C',
     'cheque'       => 'D',
+    'virement'     => 'B',   // à confirmer avec la version du pilote installée
+    'credit'       => 'A',   // vente à crédit — à confirmer
     'tiers_payant' => 'V',
 ];
 
@@ -56,11 +59,13 @@ final class McfFacture
     /** @var list<string> */
     private array $commentaires = [];
     private ?string $reference = null;
+    private string $modePrix = 'TTC';
+    private float $isb = 0.0;
     private array $client = ['nom' => '', 'tel' => '', 'nif' => '', 'adresse' => ''];
 
     public function __construct(
         public readonly string $numero,
-        public readonly string $type,          // FV | FA
+        public readonly string $type,          // FV FT FA EV ET EA
         private string $operateur,
         private string $nif,
         private string $isf,
@@ -79,11 +84,25 @@ final class McfFacture
         return $this;
     }
 
-    public function ligne(string $libelle, string $groupe, float $taux, int $prixUnitaire, float $quantite): self
+    /** Prix des lignes exprimés TTC (caisse) ou HT (factures clients). */
+    public function modePrix(string $mode): self
+    {
+        $this->modePrix = $mode === 'HT' ? 'HT' : 'TTC';
+        return $this;
+    }
+
+    /** Précompte ISB (taux en %, 0 = aucun). */
+    public function isb(float $taux): self
+    {
+        $this->isb = $taux;
+        return $this;
+    }
+
+    public function ligne(string $libelle, string $groupe, float $taux, int $prixUnitaire, float $quantite, int $taxeSpecifique = 0): self
     {
         $total = (int) round($prixUnitaire * $quantite);
         $this->lignes[] = '%' . self::nettoyer($libelle) . '^' . $groupe . number_format($taux, 2, '.', '') . '%^'
-                        . $total . '^' . self::qte($quantite) . '^' . $prixUnitaire;
+                        . $total . '^' . self::qte($quantite) . '^' . $prixUnitaire . ($taxeSpecifique > 0 ? '^' . $taxeSpecifique : '');
         return $this;
     }
 
@@ -110,10 +129,11 @@ final class McfFacture
         $l[] = '#CTEL' . self::nettoyer($this->client['tel']);
         $l[] = '#CNIF' . self::nettoyer($this->client['nif']);
         $l[] = '#CADD' . self::nettoyer($this->client['adresse']);
-        $l[] = '#VTTTC';
+        $l[] = '#VT' . $this->modePrix;
+        if ($this->isb > 0) $l[] = '#ISB' . rtrim(rtrim(number_format($this->isb, 2, '.', ''), '0'), '.');
         $l[] = '#ISF' . $this->isf;
         $l[] = '#FN' . $this->numero;
-        if ($this->type === 'FA' && $this->reference !== null) $l[] = '#RF' . $this->reference;
+        if (in_array($this->type, ['FA', 'EA'], true) && $this->reference !== null) $l[] = '#RF' . $this->reference;
         foreach ($this->lignes as $x) $l[] = $x;
         foreach ($this->paiements as [$c, $m]) $l[] = '#E' . $c . $m;
         foreach ($this->commentaires as $c) $l[] = $c;
@@ -164,7 +184,7 @@ final class McfReponse
         if ($ligne === '') throw new McfException('Réponse du MCF vide.');
         $p = array_map('trim', explode(',', $ligne));
         if (count($p) < 7) throw new McfException('Réponse du MCF incomplète (' . count($p) . ' champs au lieu de 7) : ' . $ligne);
-        if (!in_array($p[2], ['FV', 'FA'], true)) throw new McfException('Type de facture inattendu dans la réponse du MCF : ' . $p[2]);
+        if (!isset(TYPES_FACTURE[$p[2]])) throw new McfException('Type de facture inattendu dans la réponse du MCF : ' . $p[2]);
         if (strlen($p[6]) < self::LONGUEUR_SIGNATURE) throw new McfException('Signature SECeF invalide : ' . $p[6]);
         if (!preg_match('/^\d{14}$/', $p[3])) throw new McfException('Date SECeF invalide : ' . $p[3]);
         return new self((int) $p[0], (int) $p[1], $p[2], $p[3], $p[4], $p[5], $p[6], $ligne);

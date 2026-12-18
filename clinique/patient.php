@@ -98,8 +98,8 @@ layout_debut('Dossier ' . $p['numero'], 'clinique/patients.php', $actions);
             <div class="table-responsive"><table class="table table-hover">
                 <thead><tr><th>Date</th><th>Facture</th><th>Module</th><th class="num">Total</th><th class="num">Assurance</th><th class="num">Patient</th><th>DGI</th></tr></thead>
                 <tbody><?php foreach ($factures as $f): ?>
-                    <tr><td><?= e(fmt_date($f['created_at'])) ?></td><td><?= lien_facture($f, $f['type'] === 'FA' ? 'link-danger mono' : 'link-dark mono') ?></td><td><?= pastille_module($f['module']) ?></td>
-                        <td class="num"><?= $f['type'] === 'FA' ? '−' : '' ?><?= e(money($f['total_ttc'], false)) ?></td><td class="num"><?= e(money($f['part_assureur'], false)) ?></td>
+                    <tr><td><?= e(fmt_date($f['created_at'])) ?></td><td><?= lien_facture($f, est_avoir($f['type']) ? 'link-danger mono' : 'link-dark mono') ?></td><td><?= pastille_module($f['module']) ?></td>
+                        <td class="num"><?= est_avoir($f['type']) ? '−' : '' ?><?= e(money($f['total_ttc'], false)) ?></td><td class="num"><?= e(money($f['part_assureur'], false)) ?></td>
                         <td class="num"><?= e(money($f['part_patient'], false)) ?></td><td><?= pastille_dgi($f['statut_dgi']) ?></td></tr>
                 <?php endforeach; ?></tbody>
             </table></div>

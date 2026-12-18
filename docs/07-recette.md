@@ -3,17 +3,17 @@
 ## 7.1 Recette automatisée
 
 ```bash
-php tests/recette_modules.php                                    # 41 contrôles fonctionnels
+php tests/recette_modules.php                                    # 60 contrôles fonctionnels
 bash tests/recette_http.sh http://localhost:8085/caisse_boutique # 97 contrôles par HTTP
 ```
 
 `recette_modules.php` appelle directement le code métier : certification par chaque canal simulé, avoir sur le canal d'origine, pharmacie (ordonnance non bloquante par défaut et tracée, client par défaut, mode strict, FEFO, tiers payant), clinique (consultation, examens, avoir partiel), MCF débranché puis rebranché sans doublon, refus des simulateurs en PRODUCTION, priorité des files d'attente, chaîne d'empreintes et détection d'une altération. Il rétablit les paramètres de certification à la fin.
 
-**Dernière exécution (17/12/2026) : 41 réussis, 0 échec.**
+**Dernière exécution (18/12/2026) : 60 réussis, 0 échec** (dont la section 7b, factures clients : H.T./T.T.C., taxe spécifique, ISB 2 %/5 %, export, acomptes, avoirs FA/EA, motif d'annulation, canal MCF, montant en lettres, Word).
 
 Le script joue un parcours complet par HTTP (connexion, scan, vente, ticket, vérification, administration, avoir, panne DGI) et affiche `[OK]` / `[KO]` pour chaque contrôle. Il crée des ventes de test : lancez-le sur une base de démonstration.
 
-Pour `recette_http.sh`, **dernière exécution (17/12/2026) : 97 réussis, 0 échec.**
+Pour `recette_http.sh`, **dernière exécution (18/12/2026) : 110 réussis, 0 échec** (dont les factures clients : création, ISB, Word, annulation motivée, superadmin).
 
 | Domaine | Contrôles |
 |---|---|

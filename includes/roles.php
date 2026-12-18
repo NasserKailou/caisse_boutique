@@ -2,13 +2,17 @@
 /**
  * Rôles, permissions et modules activés.
  *
- * L'administrateur a tous les droits. Les autres rôles reçoivent des
+ * Le super administrateur (compte de l'éditeur, Kobi MultiServices) a tous les droits de
+ * l'administrateur et, seul, règle les modules actifs et l'identité du client (nom, NIF,
+ * logo, en-têtes), les taxes et la remise à zéro.
+ * L'administrateur a tous les autres droits. Les autres rôles reçoivent des
  * permissions précises, valables seulement si le module concerné est activé
  * (Paramètres › Modules : alimentation, pharmacie, clinique).
  */
 declare(strict_types=1);
 
 const ROLES = [
+    'superadmin' => 'Super administrateur (éditeur)',
     'admin'      => 'Administrateur',
     'caissier'   => 'Caissier (vend et encaisse)',
     'vendeur'    => 'Vendeur (prépare, envoie à la caisse)',
@@ -23,6 +27,7 @@ const MODULES = [
     'alimentation' => ['Alimentation', 'basket2'],
     'pharmacie'    => ['Pharmacie', 'capsule'],
     'clinique'     => ['Clinique / cabinet médical', 'heart-pulse'],
+    'facturation'  => ['Factures clients', 'file-earmark-text'],
 ];
 
 /** Permission => rôles autorisés (en plus de l'administrateur). */
@@ -47,7 +52,14 @@ const PERMISSIONS = [
     'clinique.examens'      => ['medecin', 'laborantin'],         // saisie des résultats
     'clinique.soins'        => ['medecin', 'infirmier'],          // réalisation des soins
     'clinique.rdv'          => ['accueil', 'medecin'],
+    'facturation.factures'  => [],                                // factures clients A4 : administrateurs
 ];
+
+/** Profils d'administration : l'administrateur et le super administrateur (éditeur). */
+function role_admin(string $role): bool
+{
+    return $role === 'admin' || $role === 'superadmin';
+}
 
 function role_libelle(string $role): string
 {
@@ -73,6 +85,7 @@ function module_de_permission(string $perm): ?string
         $perm === 'caisse.alimentation'                                       => 'alimentation',
         $perm === 'caisse.pharmacie' || str_starts_with($perm, 'pharmacie.')  => 'pharmacie',
         str_starts_with($perm, 'clinique.')                                   => 'clinique',
+        str_starts_with($perm, 'facturation.')                                => 'facturation',
         default                                                               => null,
     };
 }
@@ -83,9 +96,10 @@ function peut(string $perm, ?array $u = null): bool
     if (!$u) return false;
     $module = module_de_permission($perm);
     if ($module && !module_actif($module)) return false;
-    if ($perm === 'admin') return $u['role'] === 'admin';
-    if ($perm === 'ventes.annuler' && $u['role'] !== 'admin' && param('annulation_caissier', '1') !== '1') return false;
-    if ($u['role'] === 'admin') return true;
+    if ($perm === 'superadmin') return $u['role'] === 'superadmin';
+    if ($perm === 'admin') return role_admin($u['role']);
+    if ($perm === 'ventes.annuler' && !role_admin($u['role']) && param('annulation_caissier', '1') !== '1') return false;
+    if (role_admin($u['role'])) return true;
     return in_array($u['role'], PERMISSIONS[$perm] ?? [], true);
 }
 
@@ -112,7 +126,7 @@ function page_accueil(string $role): string
     $m = modules_actifs();
     $clinique = in_array('clinique', $m, true);
     return match (true) {
-        $role === 'admin'                                         => 'admin/index.php',
+        role_admin($role)                                         => 'admin/index.php',
         in_array($role, ['caissier', 'vendeur'], true) && !in_array('alimentation', $m, true) && in_array('pharmacie', $m, true)
                                                                   => 'caisse/index.php?module=pharmacie',
         $role === 'pharmacien' && in_array('pharmacie', $m, true) => 'caisse/index.php?module=pharmacie',
@@ -201,6 +215,12 @@ function menu_gestion(): array
             ['clinique/actes.php',         'list-check',       'Actes & tarifs', 'admin', 0],
             ['clinique/personnel.php',     'person-badge',     'Personnel soignant', 'admin', 0],
         ],
+        'Factures clients' => [
+            ['facturation/nouvelle.php', 'file-earmark-plus', 'Nouvelle facture', 'facturation.factures', 0],
+            ['facturation/index.php',    'file-earmark-text', 'Factures clients', 'facturation.factures', 0],
+            ['facturation/clients.php',  'building',          'Clients', 'facturation.factures', 0],
+            ['facturation/articles.php', 'tags',              'Articles & services', 'facturation.factures', 0],
+        ],
         'File d\'attente' => [
             ['file/guichet.php', 'megaphone',         'Mon guichet', 'file.guichet', 0],
             ['file/borne.php',   'ticket-perforated', 'Borne de tickets', 'file.borne', 0],
@@ -216,7 +236,7 @@ function menu_gestion(): array
             ['admin/journal.php',      'journal-text', 'Journal d\'audit', 'admin', 0],
         ],
     ];
-    $modulesSection = ['Alimentation' => 'alimentation', 'Pharmacie' => 'pharmacie', 'Clinique' => 'clinique'];
+    $modulesSection = ['Alimentation' => 'alimentation', 'Pharmacie' => 'pharmacie', 'Clinique' => 'clinique', 'Factures clients' => 'facturation'];
     $res = [];
     foreach ($menu as $section => $items) {
         if (isset($modulesSection[$section]) && !module_actif($modulesSection[$section])) continue;

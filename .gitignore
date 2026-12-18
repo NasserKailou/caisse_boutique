@@ -14,3 +14,4 @@ mcf/archives/
 mcf/*.txt
 mcf/*.rep
 mcf/*.err
+source_dgi/

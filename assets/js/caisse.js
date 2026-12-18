@@ -618,14 +618,14 @@
                 <thead><tr><th>Heure</th><th>Facture</th><th>Paiement</th><th class="num">Montant</th><th>DGI</th><th></th></tr></thead>
                 <tbody>${r.ventes.map((v) => `<tr>
                     <td class="num">${esc(v.created_at.slice(11, 16))}</td>
-                    <td class="mono">${esc(v.numero)}${v.avoir_id ? ' <span class="pastille pastille-neutre">Annulée</span>' : (+v.nb_avoirs ? ' <span class="pastille pastille-neutre">Avoir partiel</span>' : '')}${v.type === 'FA' ? ' <span class="pastille pastille-info">Avoir</span>' : ''}</td>
+                    <td class="mono">${esc(v.numero)}${v.avoir_id ? ' <span class="pastille pastille-neutre">Annulée</span>' : (+v.nb_avoirs ? ' <span class="pastille pastille-neutre">Avoir partiel</span>' : '')}${['FA','EA'].includes(v.type) ? ' <span class="pastille pastille-info">Avoir</span>' : ''}</td>
                     <td>${esc(MODES[v.mode_paiement])}</td>
-                    <td class="num fw-bold">${v.type === 'FA' ? '−' : ''}${fmt(v.total_ttc)}</td>
+                    <td class="num fw-bold">${['FA','EA'].includes(v.type) ? '−' : ''}${fmt(v.total_ttc)}</td>
                     <td>${PASTILLES[v.statut_dgi]}</td>
                     <td class="text-end text-nowrap">
                         ${v.statut_dgi !== 'certifiee' ? `<button class="btn btn-sm btn-outline-primary" data-certif="${v.id}"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Certifier</button>` : ''}
                         <button class="btn btn-sm btn-outline-secondary" data-ticket="${v.id}" aria-label="Réimprimer le ticket ${esc(v.numero)}"><i class="bi bi-printer" aria-hidden="true"></i></button>
-                        ${r.annuler && v.type === 'FV' && !v.avoir_id && !+v.nb_avoirs ? `<button class="btn btn-sm btn-outline-danger" data-annuler="${v.id}" data-num="${esc(v.numero)}"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Annuler</button>` : ''}
+                        ${r.annuler && ['FV','FT','EV','ET'].includes(v.type) && !v.avoir_id && !+v.nb_avoirs ? `<button class="btn btn-sm btn-outline-danger" data-annuler="${v.id}" data-num="${esc(v.numero)}"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Annuler</button>` : ''}
                     </td></tr>`).join('')}</tbody></table></div>`
             : '<div class="vide"><i class="bi bi-receipt" aria-hidden="true"></i>Aucune vente aujourd\'hui.</div>'}`;
     }
@@ -648,13 +648,18 @@
 
     // Annulation d'une facture : facture d'avoir certifiée (motif obligatoire)
     let annulerId = null;
-    $('#annul-motif-type').addEventListener('change', () => { $('#annul-motif').hidden = $('#annul-motif-type').value !== ''; if (!$('#annul-motif').hidden) $('#annul-motif').focus(); });
-    $('#m-annul').addEventListener('show.bs.modal', () => { $('#annul-erreur').hidden = true; $('#annul-motif-type').selectedIndex = 0; $('#annul-motif').value = ''; $('#annul-motif').hidden = true; });
+    $('#annul-motif-type').addEventListener('change', () => { $('#annul-erreur').hidden = true; if ($('#annul-motif-type').value === 'autre') $('#annul-motif').focus(); });
+    $('#m-annul').addEventListener('show.bs.modal', () => { $('#annul-erreur').hidden = true; $('#annul-motif-type').selectedIndex = 0; $('#annul-motif').value = ''; });
+    $('#m-annul').addEventListener('shown.bs.modal', () => $('#annul-motif-type').focus());
     $('#m-annul').addEventListener('hidden.bs.modal', () => scan.focus());
     $('#f-annul').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const motif = $('#annul-motif-type').value || $('#annul-motif').value.trim();
-        if (motif.length < 3) { $('#annul-erreur').textContent = 'Indiquez le motif.'; $('#annul-erreur').hidden = false; return; }
+        // Motif obligatoire : choisi dans la liste (+ précision facultative) ou « Autre » + précision
+        const type = $('#annul-motif-type').value, precision = $('#annul-motif').value.trim();
+        const erreur = !type ? 'Choisissez le motif de l\'annulation.'
+                     : (type === 'autre' && precision.length < 5) ? 'Précisez le motif de l\'annulation (5 caractères au moins).' : '';
+        if (erreur) { $('#annul-erreur').textContent = erreur; $('#annul-erreur').hidden = false; (type ? $('#annul-motif') : $('#annul-motif-type')).focus(); return; }
+        const motif = type === 'autre' ? precision : type + (precision ? ' — ' + precision : '');
         $('#btn-annul-ok').disabled = true;
         try {
             const r = await api('annuler', { body: { id: annulerId, motif } });

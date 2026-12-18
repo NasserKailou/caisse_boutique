@@ -17,7 +17,7 @@ $duree = round((microtime(true) - $debut) * 1000);
 
 // Numérotation continue par type (le numéro se termine par « -AAAA-NNNNNN »)
 $trous = [];
-foreach (['FV', 'FA'] as $t) {
+foreach (array_keys(TYPES_FACTURE) as $t) {
     $nums = $db->query("SELECT numero FROM ventes WHERE type = '$t' ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
     $parAn = [];
     foreach ($nums as $n) {
@@ -84,7 +84,7 @@ layout_debut('Intégrité des factures', 'integrite',
 <section class="carte mb-3"><div class="carte-tete"><h2>Registre par activité</h2></div>
     <table class="table mb-0"><thead><tr><th>Activité</th><th>Type</th><th class="num">Nombre</th><th class="num">Certifiés</th><th>Premier</th><th>Dernier</th></tr></thead><tbody>
     <?php foreach ($resume as $r): ?>
-        <tr><td><?= pastille_module($r['module']) ?></td><td><?= $r['type'] === 'FA' ? 'Avoirs (FA)' : 'Factures (FV)' ?></td><td class="num"><?= (int) $r['n'] ?></td>
+        <tr><td><?= pastille_module($r['module']) ?></td><td><?= e($r['type'] . ' — ' . libelle_type_facture($r['type'])) ?></td><td class="num"><?= (int) $r['n'] ?></td>
             <td class="num <?= (int) $r['certifiees'] < (int) $r['n'] ? 'text-danger fw-bold' : '' ?>"><?= (int) $r['certifiees'] ?></td>
             <td class="small"><?= e(fmt_date($r['premiere'])) ?></td><td class="small"><?= e(fmt_date($r['derniere'])) ?></td></tr>
     <?php endforeach; ?></tbody></table></section>

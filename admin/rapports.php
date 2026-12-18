@@ -16,7 +16,7 @@ if ($au < $du) [$du, $au] = [$au, $du];
 $module = array_key_exists($_GET['module'] ?? '', MODULES) ? $_GET['module'] : '';
 $per = $module ? [$du, $au, $module] : [$du, $au];
 $net = 'DATE(v.created_at) BETWEEN ? AND ?' . ($module ? ' AND v.module = ?' : '');
-$s = "(CASE WHEN v.type = 'FA' THEN -1 ELSE 1 END)";   // signe : avoir = négatif
+$s = "(CASE WHEN v.type IN ('FA','EA') THEN -1 ELSE 1 END)";   // signe : avoir = négatif
 
 function lignes(PDO $db, string $sql, array $args): array
 {
@@ -40,17 +40,17 @@ if (($_GET['export'] ?? '') === 'csv') {
     exit;
 }
 
-$syn = lignes($db, "SELECT SUM(v.type = 'FV') nb, COALESCE(SUM($s * v.total_ht),0) ht, COALESCE(SUM($s * v.total_tva),0) tva, COALESCE(SUM($s * v.total_ttc),0) ttc,
-                           COALESCE(SUM(CASE WHEN v.type = 'FV' THEN v.total_ttc END),0) brut FROM ventes v WHERE $net", $per)[0];
-$avoirs = lignes($db, "SELECT COUNT(*) nb, COALESCE(SUM(total_ttc),0) ttc FROM ventes v WHERE v.type = 'FA' AND $net", $per)[0];
+$syn = lignes($db, "SELECT SUM(v.type IN ('FV','FT','EV','ET')) nb, COALESCE(SUM($s * v.total_ht),0) ht, COALESCE(SUM($s * v.total_tva),0) tva, COALESCE(SUM($s * v.total_ttc),0) ttc,
+                           COALESCE(SUM(CASE WHEN v.type IN ('FV','FT','EV','ET') THEN v.total_ttc END),0) brut FROM ventes v WHERE $net", $per)[0];
+$avoirs = lignes($db, "SELECT COUNT(*) nb, COALESCE(SUM(total_ttc),0) ttc FROM ventes v WHERE v.type IN ('FA','EA') AND $net", $per)[0];
 $marge = (float) lignes($db, "SELECT COALESCE(SUM($s * (l.montant_ht - l.quantite * p.prix_achat)),0) m FROM lignes_vente l JOIN ventes v ON v.id = l.vente_id
                               JOIN produits p ON p.id = l.produit_id WHERE $net", $per)[0]['m'];
 $tva = lignes($db, "SELECT l.groupe_taxe, l.taux_tva, SUM($s * l.montant_ht) ht, SUM($s * l.montant_tva) tva, SUM($s * l.montant_ttc) ttc FROM lignes_vente l
                     JOIN ventes v ON v.id = l.vente_id WHERE $net GROUP BY l.groupe_taxe, l.taux_tva ORDER BY l.groupe_taxe", $per);
-$parJour = lignes($db, "SELECT DATE(v.created_at) d, SUM(v.type = 'FV') nb, SUM($s * v.total_ttc) ttc, SUM($s * v.total_tva) tva FROM ventes v WHERE $net GROUP BY d ORDER BY d", $per);
-$parCaissier = lignes($db, "SELECT CONCAT(u.prenom,' ',u.nom) nom, SUM(v.type = 'FV') nb, SUM($s * v.total_ttc) ttc FROM ventes v JOIN utilisateurs u ON u.id = v.vendeur_id WHERE $net GROUP BY u.id ORDER BY ttc DESC", $per);
-$parModule = lignes($db, "SELECT v.module, SUM(v.type = 'FV') nb, SUM(v.type = 'FA') nb_avoirs, SUM($s * v.total_ttc) ttc, SUM($s * v.total_tva) tva FROM ventes v WHERE $net GROUP BY v.module ORDER BY ttc DESC", $per);
-$parMode = lignes($db, "SELECT v.mode_paiement, SUM(v.type = 'FV') nb, SUM($s * v.total_ttc) ttc FROM ventes v WHERE $net GROUP BY v.mode_paiement ORDER BY ttc DESC", $per);
+$parJour = lignes($db, "SELECT DATE(v.created_at) d, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM($s * v.total_ttc) ttc, SUM($s * v.total_tva) tva FROM ventes v WHERE $net GROUP BY d ORDER BY d", $per);
+$parCaissier = lignes($db, "SELECT CONCAT(u.prenom,' ',u.nom) nom, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM($s * v.total_ttc) ttc FROM ventes v JOIN utilisateurs u ON u.id = v.vendeur_id WHERE $net GROUP BY u.id ORDER BY ttc DESC", $per);
+$parModule = lignes($db, "SELECT v.module, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM(v.type IN ('FA','EA')) nb_avoirs, SUM($s * v.total_ttc) ttc, SUM($s * v.total_tva) tva FROM ventes v WHERE $net GROUP BY v.module ORDER BY ttc DESC", $per);
+$parMode = lignes($db, "SELECT v.mode_paiement, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM($s * v.total_ttc) ttc FROM ventes v WHERE $net GROUP BY v.mode_paiement ORDER BY ttc DESC", $per);
 $parCat = lignes($db, "SELECT COALESCE(c.nom, IF(l.prestation_id IS NULL, 'Sans catégorie', 'Actes médicaux')) nom, SUM($s * l.montant_ttc) ttc FROM lignes_vente l JOIN ventes v ON v.id = l.vente_id
                        LEFT JOIN produits p ON p.id = l.produit_id LEFT JOIN categories c ON c.id = p.categorie_id WHERE $net GROUP BY nom ORDER BY ttc DESC", $per);
 $top = lignes($db, "SELECT l.designation, MAX(l.unite) unite, SUM($s * l.quantite) q, SUM($s * l.montant_ttc) ttc FROM lignes_vente l JOIN ventes v ON v.id = l.vente_id

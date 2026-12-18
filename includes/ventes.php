@@ -165,28 +165,50 @@ function restituer_lots(int $produitId, float $qte, ?string $lotsJson, string $r
 // ---------------------------------------------------------------------
 
 /**
- * Ventilation par groupe de taxe à partir de lignes [groupe_taxe, taux_tva, montant_ttc].
- * Les prix sont TTC : HT = TTC / (1 + taux).
+ * Ventilation par groupe de taxe à partir de lignes [groupe_taxe, taux_tva, montant_ttc, montant_ht, taxe_specifique].
+ *  - prix TTC (caisse)            : HT du groupe = TTC / (1 + taux) ;
+ *  - prix HT (factures clients)   : TVA du groupe = HT × taux, TTC = HT + TVA.
+ * La taxe spécifique (hors TVA) s'ajoute au total TTC : 'ttc' = Σ TTC des groupes + 'ts'.
  */
-function ventiler_taxes(array $lignes): array
+function ventiler_taxes(array $lignes, string $mode = 'TTC'): array
 {
     $g = [];
+    $ts = 0.0;
     foreach ($lignes as $l) {
         $code = $l['groupe_taxe'];
-        $g[$code] ??= ['code' => $code, 'taux' => (float) $l['taux_tva'], 'ttc' => 0.0];
+        $g[$code] ??= ['code' => $code, 'taux' => (float) $l['taux_tva'], 'ttc' => 0.0, 'ht' => 0.0];
         $g[$code]['ttc'] += (float) $l['montant_ttc'];
+        $g[$code]['ht']  += (float) ($l['montant_ht'] ?? 0);
+        $ts += (float) ($l['taxe_specifique'] ?? 0);
     }
     ksort($g);
-    $tot = ['groupes' => [], 'ht' => 0.0, 'tva' => 0.0, 'ttc' => 0.0];
+    $tot = ['groupes' => [], 'ht' => 0.0, 'tva' => 0.0, 'ttc' => 0.0, 'ts' => $ts];
     foreach ($g as $x) {
-        $x['ht']  = round($x['ttc'] / (1 + $x['taux'] / 100));
-        $x['tva'] = $x['ttc'] - $x['ht'];
+        if ($mode === 'HT') {
+            $x['ht']  = round($x['ht']);
+            $x['tva'] = round($x['ht'] * $x['taux'] / 100);
+            $x['ttc'] = $x['ht'] + $x['tva'];
+        } else {
+            $x['ht']  = round($x['ttc'] / (1 + $x['taux'] / 100));
+            $x['tva'] = $x['ttc'] - $x['ht'];
+        }
         $tot['groupes'][] = $x;
         $tot['ht']  += $x['ht'];
         $tot['tva'] += $x['tva'];
         $tot['ttc'] += $x['ttc'];
     }
+    $tot['ttc'] += $ts;
     return $tot;
+}
+
+/** Base du précompte ISB : HT des groupes hors consignation, dépôts et débours. */
+function base_isb(array $tot): float
+{
+    $b = 0.0;
+    foreach ($tot['groupes'] as $x) {
+        if (!in_array($x['code'], GROUPES_HORS_ISB, true)) $b += $x['ht'];
+    }
+    return $b;
 }
 
 /** Ligne de facture normalisée : taux du groupe et montants HT / TVA calculés. */
@@ -199,9 +221,24 @@ function ligne_facture(array $l): array
         if (!$g) throw new VenteException("Groupe de taxe « {$l['groupe_taxe']} » inactif pour « {$l['designation']} ».");
         $taux = (float) $g['taux'];
     }
-    $ttc  = round((float) $l['montant_ttc']);
-    $ht   = round($ttc / (1 + $taux / 100));
-    $l['montant_ttc'] = $ttc;
+    $qte = (float) $l['quantite'];
+    if (isset($l['prix_unitaire_ht']) && $l['prix_unitaire_ht'] !== null) {
+        // Prix saisi hors taxe : HT de la ligne puis TVA
+        $puHt = round((float) $l['prix_unitaire_ht'], 2);
+        $ht   = round($puHt * $qte);
+        $ttc  = $ht + round($ht * $taux / 100);
+        $l['prix_unitaire_ht'] = $puHt;
+        $l['prix_unitaire']    = round($puHt * (1 + $taux / 100), 2);
+    } else {
+        $ttc = round((float) $l['montant_ttc']);
+        $ht  = round($ttc / (1 + $taux / 100));
+        $l['prix_unitaire_ht'] = null;
+    }
+    $tsU = round((float) ($l['ts_unitaire'] ?? 0), 2);
+    if ($tsU < 0) throw new VenteException("Taxe spécifique invalide pour « {$l['designation']} ».");
+    $l['ts_unitaire']     = $tsU;
+    $l['taxe_specifique'] = round($tsU * $qte);
+    $l['montant_ttc']     = $ttc;
     return $l + [
         'produit_id' => null, 'prestation_id' => null, 'ligne_origine_id' => null, 'code_barre' => null,
         'unite' => 'piece', 'remise' => 0, 'lots' => null,
@@ -258,13 +295,15 @@ function construire_lignes(array $panier, string $module = 'alimentation'): arra
 function inserer_lignes(int $venteId, array $lignes): array
 {
     $st = getDB()->prepare('INSERT INTO lignes_vente (vente_id, produit_id, prestation_id, ligne_origine_id, designation, code_barre,
-                              quantite, unite, prix_unitaire, remise, groupe_taxe, taux_tva, montant_ttc, montant_ht, montant_tva, lots)
-                            VALUES (:v, :p, :pr, :o, :d, :cb, :q, :u, :pu, :r, :g, :t, :ttc, :ht, :tva, :lots)');
+                              quantite, unite, prix_unitaire, prix_unitaire_ht, ts_unitaire, taxe_specifique, remise, groupe_taxe,
+                              taux_tva, montant_ttc, montant_ht, montant_tva, lots)
+                            VALUES (:v, :p, :pr, :o, :d, :cb, :q, :u, :pu, :puht, :tsu, :ts, :r, :g, :t, :ttc, :ht, :tva, :lots)');
     $ids = [];
     foreach ($lignes as $l) {
         $st->execute([':v' => $venteId, ':p' => $l['produit_id'], ':pr' => $l['prestation_id'], ':o' => $l['ligne_origine_id'],
                       ':d' => $l['designation'], ':cb' => $l['code_barre'], ':q' => $l['quantite'], ':u' => $l['unite'],
-                      ':pu' => $l['prix_unitaire'], ':r' => $l['remise'], ':g' => $l['groupe_taxe'], ':t' => $l['taux_tva'],
+                      ':pu' => $l['prix_unitaire'], ':puht' => $l['prix_unitaire_ht'] ?? null, ':tsu' => $l['ts_unitaire'] ?? 0,
+                      ':ts' => $l['taxe_specifique'] ?? 0, ':r' => $l['remise'], ':g' => $l['groupe_taxe'], ':t' => $l['taux_tva'],
                       ':ttc' => $l['montant_ttc'], ':ht' => $l['montant_ht'], ':tva' => $l['montant_tva'], ':lots' => $l['lots']]);
         $ids[] = (int) getDB()->lastInsertId();
     }
@@ -292,21 +331,33 @@ function creer_facture(array $e, array $lignes, int $vendeurId): array
     if (!$lignes) throw new VenteException('La facture ne contient aucune ligne.');
     $db   = getDB();
     $type = $e['type'] ?? 'FV';
-    $tot  = ventiler_taxes($lignes);
+    if (!isset(TYPES_FACTURE[$type])) throw new VenteException("Type de facture inconnu : $type.");
+    if (est_export($type)) {
+        foreach ($lignes as $l) {
+            if (!in_array($l['groupe_taxe'], GROUPES_EXPORT, true)) {
+                throw new VenteException("Facture à l'exportation : groupe {$l['groupe_taxe']} non admis pour « {$l['designation']} » (groupes " . implode(', ', GROUPES_EXPORT) . ').');
+            }
+        }
+    }
+    $mode = ($e['mode_prix'] ?? 'TTC') === 'HT' ? 'HT' : 'TTC';
+    $tot  = ventiler_taxes($lignes, $mode);
+    $isbTaux = (float) ($e['isb_taux'] ?? 0);
+    if (!in_array($isbTaux, [0.0, 2.0, 5.0], true)) throw new VenteException('Précompte ISB : taux de 2 % ou 5 % attendu.');
+    $isb  = round(base_isb($tot) * $isbTaux / 100);
     $taux = !empty($e['partenaire_id']) ? max(0.0, min(100.0, (float) ($e['taux_couverture'] ?? 0))) : 0.0;
     $pec  = round($tot['ttc'] * $taux / 100);
-    $partPatient = $tot['ttc'] - $pec;
+    $partPatient = $tot['ttc'] + $isb - $pec;
     $recu = $e['montant_recu'] ?? $partPatient;
 
     $numero = prochain_numero($type);
-    $db->prepare('INSERT INTO ventes (numero, type, module, source, source_id, vente_origine_id, vendeur_id, client_nom, client_nif,
+    $db->prepare('INSERT INTO ventes (numero, type, mode_prix, total_ts, isb_taux, isb_montant, module, source, source_id, vente_origine_id, vendeur_id, client_nom, client_nif,
                     client_tel, patient_id, partenaire_id, taux_couverture, part_assureur, part_patient, prescripteur, ordonnance_ref,
                     total_ht, total_tva, total_ttc, mode_paiement, operateur_paiement, reference_paiement, montant_recu,
                     monnaie_rendue, motif_avoir)
-                  VALUES (:n, :t, :mod, :src, :sid, :o, :v, :cn, :cnif, :ctel, :pat, :part, :taux, :pec, :pp, :presc, :ord,
+                  VALUES (:n, :t, :mp, :ts, :isbt, :isb, :mod, :src, :sid, :o, :v, :cn, :cnif, :ctel, :pat, :part, :taux, :pec, :pp, :presc, :ord,
                     :ht, :tva, :ttc, :mode, :op, :ref, :recu, :rendu, :motif)')
        ->execute([
-           ':n' => $numero, ':t' => $type, ':mod' => $e['module'] ?? 'alimentation', ':src' => $e['source'] ?? 'caisse',
+           ':n' => $numero, ':t' => $type, ':mp' => $mode, ':ts' => $tot['ts'], ':isbt' => $isbTaux, ':isb' => $isb, ':mod' => $e['module'] ?? 'alimentation', ':src' => $e['source'] ?? 'caisse',
            ':sid' => $e['source_id'] ?? null, ':o' => $e['vente_origine_id'] ?? null, ':v' => $vendeurId,
            ':cn' => texte_ou_null($e['client_nom'] ?? null, 150), ':cnif' => texte_ou_null($e['client_nif'] ?? null, 30),
            ':ctel' => texte_ou_null($e['client_tel'] ?? null, 30), ':pat' => $e['patient_id'] ?? null,
@@ -522,7 +573,7 @@ function charger_vente(int $id): ?array
     $st = $db->prepare('SELECT * FROM lignes_vente WHERE vente_id = :id ORDER BY id');
     $st->execute([':id' => $id]);
     $v['lignes'] = $st->fetchAll();
-    $v['taxes']  = ventiler_taxes($v['lignes']);
+    $v['taxes']  = ventiler_taxes($v['lignes'], $v['mode_prix'] ?? 'TTC');
     return $v;
 }
 
@@ -533,7 +584,7 @@ function charger_vente(int $id): ?array
 /** Canal à utiliser : un avoir suit le canal de sa facture d'origine. */
 function canal_pour(array $v): string
 {
-    if ($v['type'] === 'FA' && !empty($v['canal_origine'])) return $v['canal_origine'];
+    if (est_avoir($v['type']) && !empty($v['canal_origine'])) return $v['canal_origine'];
     return certif_canal();
 }
 
@@ -554,10 +605,10 @@ function certifier_vente(int $id): array
            ->execute([':m' => mb_substr($msg, 0, 255), ':id' => $id]);
         return charger_vente($id);
     };
-    if ($v['type'] === 'FA' && $v['statut_dgi_origine'] !== 'certifiee') {
+    if (est_avoir($v['type']) && $v['statut_dgi_origine'] !== 'certifiee') {
         return $echec('Facture d\'origine non certifiée : certifiez-la d\'abord.');
     }
-    if (certif_production() && canal_simule($canal) && $v['type'] === 'FV') {
+    if (certif_production() && canal_simule($canal) && est_type_vente($v['type'])) {
         return $echec('Environnement de PRODUCTION : canal simulé interdit (configurez le MCF ou l\'API DGI).');
     }
 
@@ -595,7 +646,7 @@ function certifier_en_attente(int $max = 50): array
 //  Avoir (annulation totale ou partielle d'une facture certifiée)
 // ---------------------------------------------------------------------
 
-/** Lignes d'une FV pas encore annulées par un avoir. */
+/** Lignes d'une facture de vente pas encore annulées par un avoir. */
 function lignes_annulables(int $venteId): array
 {
     $st = getDB()->prepare('SELECT l.* FROM lignes_vente l
@@ -609,6 +660,22 @@ function lignes_annulables(int $venteId): array
  * @param ?array $ligneIds lignes de la FV à annuler (null = toutes les lignes restantes)
  * @return int id de l'avoir
  */
+/**
+ * Motif d'annulation saisi : un motif de la liste (+ précision facultative) ou « autre » + précision obligatoire.
+ * Le motif est imprimé sur la facture d'avoir et tracé au journal d'audit.
+ */
+function motif_annulation(string $type, string $precision): string
+{
+    $type = trim($type);
+    $precision = trim($precision);
+    if ($type === '') throw new VenteException('Choisissez le motif de l\'annulation.');
+    if ($type === 'autre') {
+        if (mb_strlen($precision) < 5) throw new VenteException('Précisez le motif de l\'annulation (5 caractères au moins).');
+        return mb_substr($precision, 0, 255);
+    }
+    return mb_substr($type . ($precision !== '' ? ' — ' . $precision : ''), 0, 255);
+}
+
 function creer_avoir(int $venteId, string $motif, int $userId, ?array $ligneIds = null): int
 {
     $motif = trim($motif);
@@ -620,7 +687,7 @@ function creer_avoir(int $venteId, string $motif, int $userId, ?array $ligneIds 
         $st = $db->prepare('SELECT * FROM ventes WHERE id = :id FOR UPDATE');
         $st->execute([':id' => $venteId]);
         $v = $st->fetch();
-        if (!$v || $v['type'] !== 'FV')       throw new VenteException('Seule une facture de vente peut être annulée.');
+        if (!$v || !est_type_vente($v['type'])) throw new VenteException('Seule une facture de vente ou d\'acompte peut être annulée.');
         if ($v['avoir_id'])                   throw new VenteException('Cette facture est déjà entièrement annulée.');
         if ($v['statut_dgi'] !== 'certifiee') throw new VenteException('Certifiez d\'abord la facture avant de l\'annuler.');
 
@@ -633,17 +700,22 @@ function creer_avoir(int $venteId, string $motif, int $userId, ?array $ligneIds 
         $lignes = array_map(fn($l) => ligne_facture([
             'produit_id' => $l['produit_id'], 'prestation_id' => $l['prestation_id'], 'ligne_origine_id' => (int) $l['id'],
             'designation' => $l['designation'], 'code_barre' => $l['code_barre'], 'quantite' => $l['quantite'],
-            'unite' => $l['unite'], 'prix_unitaire' => $l['prix_unitaire'], 'remise' => $l['remise'],
+            'unite' => $l['unite'], 'prix_unitaire' => $l['prix_unitaire'], 'prix_unitaire_ht' => $l['prix_unitaire_ht'],
+            'ts_unitaire' => $l['ts_unitaire'], 'remise' => $l['remise'],
             'groupe_taxe' => $l['groupe_taxe'], 'taux_tva' => $l['taux_tva'], 'montant_ttc' => $l['montant_ttc'], 'lots' => $l['lots'],
         ]), $choisies);
 
         $f = creer_facture([
-            'type' => 'FA', 'module' => $v['module'], 'source' => $v['source'], 'source_id' => $v['source_id'],
+            'type' => type_avoir_pour($v['type']), 'mode_prix' => $v['mode_prix'], 'isb_taux' => $v['isb_taux'], 'module' => $v['module'], 'source' => $v['source'], 'source_id' => $v['source_id'],
             'vente_origine_id' => $venteId, 'client_nom' => $v['client_nom'], 'client_nif' => $v['client_nif'],
             'client_tel' => $v['client_tel'], 'patient_id' => $v['patient_id'], 'partenaire_id' => $v['partenaire_id'],
             'taux_couverture' => $v['taux_couverture'], 'prescripteur' => $v['prescripteur'], 'ordonnance_ref' => $v['ordonnance_ref'],
             'mode_paiement' => $v['mode_paiement'], 'operateur_paiement' => $v['operateur_paiement'], 'motif_avoir' => $motif,
         ], $lignes, $userId);
+        if ($v['module'] === 'facturation') {
+            $db->prepare('UPDATE ventes SET client_id = :c, client_adresse = :a, objet = :o WHERE id = :id')
+               ->execute([':c' => $v['client_id'], ':a' => $v['client_adresse'], ':o' => $v['objet'], ':id' => $f['id']]);
+        }
 
         $complet = count($choisies) === count($restantes);
         $db->prepare('UPDATE ventes SET avoir_id = IF(:c = 1, :a, avoir_id), motif_avoir = :m WHERE id = :id')
@@ -679,9 +751,18 @@ function contenu_empreinte(array $v, array $lignes, int $rang, string $precedent
     $parts = [$rang, $v['numero'], $v['type'], $v['module'], $v['vendeur_id'], $v['vente_origine_id'] ?? '',
               $n2($v['total_ht']), $n2($v['total_tva']), $n2($v['total_ttc']), $n2($v['part_assureur']),
               $v['patient_id'] ?? '', $v['partenaire_id'] ?? ''];
+    // Champs ajoutés en 3.2 : présents dans l'empreinte seulement s'ils sont utilisés (chaînes antérieures inchangées)
+    if (($v['mode_prix'] ?? 'TTC') !== 'TTC' || (float) ($v['total_ts'] ?? 0) != 0 || (float) ($v['isb_montant'] ?? 0) != 0) {
+        $parts[] = implode('~', [$v['mode_prix'], $n2($v['total_ts']), $n2($v['isb_taux']), $n2($v['isb_montant'])]);
+    }
     foreach ($lignes as $l) {
-        $parts[] = implode('~', [$l['designation'], number_format((float) $l['quantite'], 3, '.', ''),
-                                 $n2($l['prix_unitaire']), $l['groupe_taxe'], $n2($l['montant_ttc'])]);
+        $x = [$l['designation'], number_format((float) $l['quantite'], 3, '.', ''),
+              $n2($l['prix_unitaire']), $l['groupe_taxe'], $n2($l['montant_ttc'])];
+        if ((float) ($l['taxe_specifique'] ?? 0) != 0 || ($l['prix_unitaire_ht'] ?? null) !== null) {
+            $x[] = $n2($l['prix_unitaire_ht'] ?? 0);
+            $x[] = $n2($l['taxe_specifique'] ?? 0);
+        }
+        $parts[] = implode('~', $x);
     }
     $parts[] = $precedente;
     return implode('|', $parts);

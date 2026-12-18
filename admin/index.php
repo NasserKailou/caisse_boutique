@@ -10,8 +10,8 @@ exiger_perm('admin');
 $db = getDB();
 $modules = modules_actifs();
 
-$signe = "CASE v.type WHEN 'FA' THEN -1 ELSE 1 END";
-$net = fn(string $periode) => $db->query("SELECT v.module, SUM(v.type = 'FV') nb, COALESCE(SUM($signe * v.total_ttc), 0) ca,
+$signe = "CASE WHEN v.type IN ('FA','EA') THEN -1 ELSE 1 END";
+$net = fn(string $periode) => $db->query("SELECT v.module, SUM(v.type IN ('FV','FT','EV','ET')) nb, COALESCE(SUM($signe * v.total_ttc), 0) ca,
                                                  COALESCE(SUM($signe * v.part_assureur), 0) assureur
                                           FROM ventes v WHERE $periode GROUP BY v.module")->fetchAll(PDO::FETCH_UNIQUE);
 $jour = $net('DATE(v.created_at) = CURDATE()');
@@ -60,9 +60,9 @@ if ($nonCertif) $alertes[] = ['patch-exclamation', "$nonCertif facture(s) non ce
 
 $dernieres = $db->query("SELECT v.id, v.numero, v.type, v.module, v.total_ttc, v.statut_dgi, v.created_at, u.prenom FROM ventes v
                          JOIN utilisateurs u ON u.id = v.vendeur_id ORDER BY v.id DESC LIMIT 8")->fetchAll();
-$couleurs = ['alimentation' => 'var(--c-brand)', 'pharmacie' => '#0f766e', 'clinique' => '#1d4ed8'];
+$couleurs = ['alimentation' => 'var(--c-brand)', 'pharmacie' => '#0f766e', 'clinique' => '#1d4ed8', 'facturation' => '#6d28d9'];
 $liens = ['alimentation' => ['caisse/index.php', 'Caisse alimentation'], 'pharmacie' => ['caisse/index.php?module=pharmacie', 'Caisse pharmacie'],
-          'clinique' => ['clinique/consultations.php', 'Accueil clinique']];
+          'clinique' => ['clinique/consultations.php', 'Accueil clinique'], 'facturation' => ['facturation/nouvelle.php', 'Nouvelle facture']];
 
 layout_debut('Tableau de bord', 'index');
 ?>
@@ -147,7 +147,7 @@ layout_debut('Tableau de bord', 'index');
                 <td><a class="mono small" href="<?= e(url('admin/ventes.php?id=' . $d['id'])) ?>"><?= e($d['numero']) ?></a></td>
                 <td><?= pastille_module($d['module']) ?></td>
                 <td class="small text-secondary"><?= e(date('d/m H:i', strtotime($d['created_at']))) ?> · <?= e($d['prenom']) ?></td>
-                <td class="num fw-bold"><?= $d['type'] === 'FA' ? '−' : '' ?><?= money($d['total_ttc'], false) ?></td>
+                <td class="num fw-bold"><?= est_avoir($d['type']) ? '−' : '' ?><?= money($d['total_ttc'], false) ?></td>
                 <td class="text-end"><?= pastille_dgi($d['statut_dgi']) ?></td>
             </tr>
         <?php endforeach; ?>

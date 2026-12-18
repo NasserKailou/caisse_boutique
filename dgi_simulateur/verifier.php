@@ -56,12 +56,14 @@ $valide = $res && !empty($res['valid']);
         <dl class="verif-details">
             <dt>Émetteur</dt><dd><?= e($res['raisonSociale']) ?></dd>
             <dt>NIF</dt><dd><?= e($res['nif']) ?></dd>
-            <dt>Type</dt><dd><?= $res['type'] === 'FA' ? 'Facture d\'avoir' : 'Facture de vente' ?></dd>
+            <dt>Type</dt><dd><?= e(libelle_type_facture((string) $res['type'])) ?></dd>
             <dt>N° facture</dt><dd><?= e($res['reference']) ?></dd>
             <dt>Date</dt><dd><?= e(fmt_date($res['dateTime'])) ?></dd>
             <dt>Total HT</dt><dd><?= e(money($res['totalHT'])) ?></dd>
             <dt>TVA</dt><dd><?= e(money($res['totalTVA'])) ?></dd>
+            <?php if (!empty($res['specificTax'])): ?><dt>Taxe spécifique</dt><dd><?= e(money($res['specificTax'])) ?></dd><?php endif; ?>
             <dt>Total TTC</dt><dd class="fw-bold"><?= e(money($res['totalTTC'])) ?></dd>
+            <?php if (!empty($res['isb'])): ?><dt>Précompte ISB</dt><dd><?= e(money($res['isb'])) ?></dd><?php endif; ?>
             <dt>NIM</dt><dd><?= e($res['nim']) ?></dd>
             <dt>Compteurs</dt><dd><?= e($res['counters']) ?></dd>
             <dt>Code</dt><dd class="font-monospace small"><?= e($res['code']) ?></dd>

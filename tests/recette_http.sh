@@ -109,6 +109,37 @@ c=$(curl -s -o /dev/null -w '%{http_code}' -b "$JV" "$B/clinique/laboratoire"); 
 c=$(curl -s -o /dev/null -w '%{http_code}' -b "$JV" "$B/clinique/actes"); verifier "Caissier refusé à la tarification des actes (HTTP $c)" $([ "$c" = 302 ] && echo 0 || echo 1)
 P=$(curl -s -b "$JA" "$B/admin/integrite"); verifier "Chaîne d'intégrité intacte" $(contient "$P" 'intacte')
 
+echo "-- Factures clients (module facturation)"
+for U in facturation/ facturation/nouvelle facturation/clients facturation/articles; do
+    H=$(curl -s -b "$JA" -w '\n%{http_code}' "$B/$U"); c=$(echo "$H" | tail -1)
+    e=$(echo "$H" | grep -cE '<b>(Warning|Fatal error|Notice|Deprecated|Parse error)</b>|Uncaught')
+    verifier "Page $U (HTTP $c, erreurs PHP : $e)" $([ "$c" = 200 ] && [ "$e" = 0 ] && echo 0 || echo 1)
+done
+CF=$(curl -s -b "$JA" "$B/facturation/nouvelle" | jeton)
+R=$(curl -s -o /dev/null -w '%{redirect_url}' -b "$JA" -c "$JA" --data-urlencode "csrf=$CF" -d "type=FV&mode_prix=HT&isb=1&mode_paiement=virement" \
+    --data-urlencode "objet=Recette HTTP" --data-urlencode "client[nom]=Recette HTTP SARL" --data-urlencode "client[nif]=4242/P" \
+    --data-urlencode "lignes[0][designation]=Maintenance" -d "lignes[0][quantite]=2&lignes[0][prix]=10000&lignes[0][groupe]=B&lignes[0][ts]=0" \
+    --data-urlencode "lignes[1][designation]=Débours timbre" -d "lignes[1][quantite]=1&lignes[1][prix]=1000&lignes[1][groupe]=K&lignes[1][ts]=0" "$B/facturation/nouvelle")
+FID=$(echo "$R" | grep -o 'id=[0-9]*' | cut -d= -f2)
+F=$(curl -s -b "$JA" "$B/facturation/facture?id=$FID")
+verifier "Facture client créée et certifiée (id $FID)" $([ -n "$FID" ] && echo "$F" | grep -q 'Facture certifiée' && echo 0 || echo 1)
+verifier "Précompte ISB 2 % affiché (400 FCFA)" $(echo "$F" | grep -q 'Précompte ISB (2 %)' && echo "$F" | grep -q '>400 FCFA<' && echo 0 || echo 1)
+CW=$(echo "$F" | jeton)
+curl -s -b "$JA" -o "$TMP/f.docx" -D "$TMP/h.txt" -d "csrf=$CW&id=$FID&qr=" "$B/facturation/word"
+verifier "Export Word téléchargé (.docx)" $(grep -qi 'wordprocessingml' "$TMP/h.txt" && [ "$(head -c 2 "$TMP/f.docx")" = "PK" ] && echo 0 || echo 1)
+R=$(curl -s -o /dev/null -w '%{http_code}' -b "$JA" -c "$JA" -d "csrf=$CW&id=$FID&action=annuler&motif_type=autre&motif=" "$B/facturation/facture")
+F=$(curl -s -b "$JA" "$B/facturation/facture?id=$FID")
+verifier "Annulation sans motif refusée" $(echo "$F" | grep -q 'Annulée par' && echo 1 || echo 0)
+R=$(curl -s -o /dev/null -w '%{redirect_url}' -b "$JA" -c "$JA" -d "csrf=$CW&id=$FID&action=annuler" --data-urlencode "motif_type=Erreur de saisie" --data-urlencode "motif=recette HTTP" "$B/facturation/facture")
+AV=$(curl -s -b "$JA" "$R")
+verifier "Annulation motivée : avoir FA certifié" $(echo "$AV" | grep -q "FACTURE D'AVOIR\|FACTURE D&#039;AVOIR" && echo "$AV" | grep -q 'Facture certifiée' && echo 0 || echo 1)
+c=$(curl -s -o /dev/null -w '%{http_code}' -b "$JV" "$B/facturation/nouvelle"); verifier "Factures clients refusées au caissier (HTTP $c)" $([ "$c" = 302 ] && echo 0 || echo 1)
+JK="$TMP/k.txt"; C=$(curl -s -c "$JK" -b "$JK" "$B/auth/login" | jeton)
+R=$(curl -s -o /dev/null -w '%{redirect_url}' -c "$JK" -b "$JK" -d "csrf=$C&mode=mdp&username=kobi&password=Kobi@2026" "$B/auth/login")
+verifier "Connexion superadmin (kobi)" $(contient "$R" "/admin/$")
+P=$(curl -s -b "$JK" "$B/admin/parametres"); verifier "Superadmin : choix des modules et identité de l'éditeur" $(contient "$P" 'name="modules\[\]"')
+P=$(curl -s -b "$JA" "$B/admin/parametres"); verifier "Administrateur : modules verrouillés (réglés par l'éditeur)" $(contient "$P" "Réglé par l'éditeur")
+
 echo "-- Pharmacie : vendeur → caisse → reçu, puis annulation par avoir"
 JB="$TMP/b.txt"; JS="$TMP/s.txt"
 connecter() { local C; C=$(curl -s -c "$1" -b "$1" "$B/auth/login" | jeton)

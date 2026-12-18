@@ -2,11 +2,12 @@
 
 *Une solution **Kobi MultiServices**.*
 
-Logiciel de caisse et de facturation à **trois modules**, tous soumis à la **certification DGI de chaque facture** :
+Logiciel de caisse et de facturation à **quatre modules**, tous soumis à la **certification DGI de chaque facture** :
 
 - **Alimentation** : codes-barres, vente au poids, encaissement (espèces, Mobile Money, carte).
 - **Pharmacie** : médicaments par lots (FEFO, péremptions), ordonnances, tiers payant, réceptions fournisseurs.
 - **Clinique / cabinet médical** : patients, consultations, examens, soins, ordonnances, rendez-vous, tiers payant.
+- **Factures clients** : factures FV / FT / EV / ET hors tickets de caisse, prix H.T. ou T.T.C., taxe spécifique, précompte ISB, export Word (.docx) certifié.
 - **Files d'attente** : borne à tickets, écran d'appel avec annonce vocale, guichets.
 
 Certification par le **MCF physique** (boîtier + pilote, échange de fichiers) ou par l'**API e-MCF** de la DGI, avec un simulateur pour chacun (environnement TEST). Chaîne d'empreintes SHA-256 et contrôle d'intégrité.
@@ -26,6 +27,7 @@ Ouvrir `http://localhost/caisse_boutique/` (sur ce poste : `http://localhost:808
 
 | Profil | Identifiant | Mot de passe | PIN caisse |
 |---|---|---|---|
+| Superadmin (éditeur : modules, identité) | `kobi` | `Kobi@2026` | — |
 | Administrateur | `admin` | `Admin@2026` | — |
 | Caissier (vend et encaisse) | `aicha` | `Caisse@2026` | `1234` |
 | Caissier | `ibrahim` | `Caisse@2026` | `5678` |
@@ -44,7 +46,8 @@ Huit rôles (administrateur, caissier, vendeur, pharmacien, accueil, médecin, i
 
 - **Vendeur** : saisit le panier et l'**envoie à la caisse** (n° de bon) ; il n'encaisse pas.
 - **Caissier** (il est aussi vendeur) : connexion par PIN, écran de caisse optimisé pour la douchette et le clavier (`3*` + scan, `F8` encaisser, `Entrée` vente suivante), *Ma journée*, réimpression.
-- **Factures & situation** : situation à tout moment (factures, avoirs, net, encaissé par mode et par caissier), **annulation d'une facture par avoir certifié**, rapports imprimables (situation, journal, avoirs, TVA, non certifiées).
+- **Factures & situation** : situation à tout moment (factures, avoirs, net, encaissé par mode et par caissier), **annulation d'une facture par avoir certifié, motif obligatoire**, rapports imprimables (situation, journal, avoirs, TVA, non certifiées).
+- **Superadmin** (éditeur) : droits de l'administrateur, plus le choix des modules et l'identité de l'établissement : voir [docs/11](docs/11-factures-clients-superadmin.md).
 - **Administrateur** : tout le paramétrage (identité, logo, couleur, NIF, ticket, TVA, opérateurs Mobile Money), catalogue avec import CSV, stock, étiquettes code-barres, ventes et avoirs, rapports et TVA, utilisateurs, console de certification DGI, journal d'audit.
 
 ## Documentation
@@ -54,7 +57,7 @@ Documentation détaillée dans [`docs/`](docs/README.md) : diagnostic, installat
 ## Tests
 
 ```bash
-php tests/recette_modules.php                                        # 41 contrôles fonctionnels (3 modules, canaux, intégrité)
-bash tests/recette_http.sh http://localhost:8085/caisse_boutique     # 97 contrôles par HTTP
+php tests/recette_modules.php                                        # 60 contrôles fonctionnels (modules, factures clients, canaux, intégrité)
+bash tests/recette_http.sh http://localhost:8085/caisse_boutique     # 110 contrôles par HTTP
 php outils/pilote_mcf_simule.php                                     # pilote MCF simulé (canal « MCF physique » sans boîtier)
 ```

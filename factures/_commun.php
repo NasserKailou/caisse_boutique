@@ -17,6 +17,7 @@ function modules_factures(): array
         'alimentation' => peut('caisse.alimentation') && peut('caisse.encaisser'),
         'pharmacie'    => peut('caisse.pharmacie') && peut('caisse.encaisser'),
         'clinique'     => peut('clinique.facturer'),
+        'facturation'  => peut('facturation.factures'),
         default        => false,
     }));
 }
@@ -34,7 +35,7 @@ function filtres_factures(): array
         'au'      => preg_match('/^\d{4}-\d{2}-\d{2}$/', $g['au'] ?? '') ? $g['au'] : date('Y-m-d'),
         'module'  => in_array($g['module'] ?? '', $mods, true) ? $g['module'] : '',
         'caissier'=> (int) ($g['caissier'] ?? 0),
-        'type'    => in_array($g['type'] ?? '', ['FV', 'FA'], true) ? $g['type'] : '',
+        'type'    => isset(TYPES_FACTURE[$g['type'] ?? '']) ? $g['type'] : '',
         'etat'    => in_array($g['etat'] ?? '', ['nc', 'annulees'], true) ? $g['etat'] : '',
         'q'       => trim(mb_substr((string) ($g['q'] ?? ''), 0, 60)),
     ];
@@ -50,7 +51,7 @@ function filtres_factures(): array
     if ($f['caissier']) { $w[] = 'v.vendeur_id = :cai'; $p[':cai'] = $f['caissier']; }
     if ($f['type'])     { $w[] = 'v.type = :typ';      $p[':typ'] = $f['type']; }
     if ($f['etat'] === 'nc')       $w[] = "v.statut_dgi <> 'certifiee'";
-    if ($f['etat'] === 'annulees') $w[] = "v.type = 'FV' AND (v.avoir_id IS NOT NULL OR EXISTS (SELECT 1 FROM ventes x WHERE x.vente_origine_id = v.id))";
+    if ($f['etat'] === 'annulees') $w[] = "v.type IN ('FV','FT','EV','ET') AND (v.avoir_id IS NOT NULL OR EXISTS (SELECT 1 FROM ventes x WHERE x.vente_origine_id = v.id))";
     if ($f['q'] !== '') {
         $w[] = '(v.numero LIKE :q1 OR v.client_nom LIKE :q2 OR v.dgi_code LIKE :q3)';
         $p += [':q1' => '%' . $f['q'] . '%', ':q2' => '%' . $f['q'] . '%', ':q3' => '%' . $f['q'] . '%'];
@@ -71,17 +72,19 @@ function lignes_sql(string $sql, array $par): array
     return $st->fetchAll();
 }
 
-const SIGNE = "(CASE WHEN v.type = 'FA' THEN -1 ELSE 1 END)";
+const SIGNE = "(CASE WHEN v.type IN ('FA','EA') THEN -1 ELSE 1 END)";
 
-/** Synthèse de la sélection : brut, avoirs, net, TVA, encaissé patient, tiers payant, non certifiées. */
+/** Synthèse de la sélection : brut, avoirs, net, TVA, encaissé, à crédit (factures clients), ISB, tiers payant, non certifiées. */
 function synthese_factures(string $where, array $par): array
 {
     $s = SIGNE;
-    return lignes_sql("SELECT SUM(v.type = 'FV') nb_fv, SUM(v.type = 'FA') nb_fa,
-                              COALESCE(SUM(CASE WHEN v.type = 'FV' THEN v.total_ttc END), 0) brut,
-                              COALESCE(SUM(CASE WHEN v.type = 'FA' THEN v.total_ttc END), 0) avoirs,
+    return lignes_sql("SELECT SUM(v.type IN ('FV','FT','EV','ET')) nb_fv, SUM(v.type IN ('FA','EA')) nb_fa,
+                              COALESCE(SUM(CASE WHEN v.type IN ('FV','FT','EV','ET') THEN v.total_ttc END), 0) brut,
+                              COALESCE(SUM(CASE WHEN v.type IN ('FA','EA') THEN v.total_ttc END), 0) avoirs,
                               COALESCE(SUM($s * v.total_ttc), 0) net, COALESCE(SUM($s * v.total_ht), 0) ht, COALESCE(SUM($s * v.total_tva), 0) tva,
-                              COALESCE(SUM($s * v.part_patient), 0) encaisse, COALESCE(SUM($s * v.part_assureur), 0) tiers,
+                              COALESCE(SUM(CASE WHEN v.mode_paiement <> 'credit' THEN $s * v.part_patient END), 0) encaisse,
+                              COALESCE(SUM(CASE WHEN v.mode_paiement = 'credit' THEN $s * v.part_patient END), 0) credit,
+                              COALESCE(SUM($s * v.isb_montant), 0) isb, COALESCE(SUM($s * v.part_assureur), 0) tiers,
                               SUM(v.statut_dgi <> 'certifiee') nc
                        FROM ventes v WHERE $where", $par)[0];
 }

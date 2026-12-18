@@ -19,16 +19,16 @@ $sql = "SELECT v.*, CONCAT(u.prenom, ' ', u.nom) caissier, o.numero origine FROM
         LEFT JOIN ventes o ON o.id = v.vente_origine_id WHERE $where";
 $docs = match ($type) {
     'journal' => lignes_sql("$sql ORDER BY v.id", $par),
-    'avoirs'  => lignes_sql("$sql AND v.type = 'FA' ORDER BY v.id", $par),
+    'avoirs'  => lignes_sql("$sql AND v.type IN ('FA','EA') ORDER BY v.id", $par),
     'nc'      => lignes_sql("$sql AND v.statut_dgi <> 'certifiee' ORDER BY v.id", $par),
     default   => [],
 };
 $tva = lignes_sql("SELECT l.groupe_taxe, l.taux_tva, SUM($s * l.montant_ht) ht, SUM($s * l.montant_tva) tva, SUM($s * l.montant_ttc) ttc
                    FROM lignes_vente l JOIN ventes v ON v.id = l.vente_id WHERE $where GROUP BY l.groupe_taxe, l.taux_tva ORDER BY l.groupe_taxe", $par);
-$parMode = lignes_sql("SELECT v.mode_paiement, SUM(v.type = 'FV') nb, SUM($s * v.part_patient) total FROM ventes v WHERE $where GROUP BY v.mode_paiement ORDER BY total DESC", $par);
-$parCaissier = lignes_sql("SELECT CONCAT(u.prenom, ' ', u.nom) nom, SUM(v.type = 'FV') nb, SUM(v.type = 'FA') nb_fa, SUM($s * v.total_ttc) net, SUM($s * v.part_patient) encaisse
+$parMode = lignes_sql("SELECT v.mode_paiement, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM($s * v.part_patient) total FROM ventes v WHERE $where GROUP BY v.mode_paiement ORDER BY total DESC", $par);
+$parCaissier = lignes_sql("SELECT CONCAT(u.prenom, ' ', u.nom) nom, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM(v.type IN ('FA','EA')) nb_fa, SUM($s * v.total_ttc) net, SUM($s * v.part_patient) encaisse
                            FROM ventes v JOIN utilisateurs u ON u.id = v.vendeur_id WHERE $where GROUP BY u.id ORDER BY nom", $par);
-$parModule = lignes_sql("SELECT v.module, SUM(v.type = 'FV') nb, SUM(v.type = 'FA') nb_fa, SUM($s * v.total_ttc) net FROM ventes v WHERE $where GROUP BY v.module", $par);
+$parModule = lignes_sql("SELECT v.module, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM(v.type IN ('FA','EA')) nb_fa, SUM($s * v.total_ttc) net FROM ventes v WHERE $where GROUP BY v.module", $par);
 $bornes = lignes_sql("SELECT MIN(v.numero) premier, MAX(v.numero) dernier, v.type FROM ventes v WHERE $where GROUP BY v.type", $par);
 $caissier = $f['caissier'] ? (lignes_sql("SELECT CONCAT(prenom, ' ', nom) n FROM utilisateurs WHERE id = :i", [':i' => $f['caissier']])[0]['n'] ?? '') : '';
 $logo = logo_url();
@@ -79,6 +79,8 @@ $logo = logo_url();
             <td>dont TVA nette</td><td></td><td class="num"><?= money($syn['tva']) ?></td></tr>
         <tr><td>Encaissé auprès des clients</td><td></td><td class="num"><?= money($syn['encaisse']) ?></td>
             <td>Tiers payant à recouvrer</td><td></td><td class="num"><?= money($syn['tiers']) ?></td></tr>
+        <?php if ((float) $syn['credit'] || (float) $syn['isb']): ?><tr><td>Factures clients à crédit (à encaisser)</td><td></td><td class="num"><?= money($syn['credit']) ?></td>
+            <td>Précompte ISB facturé</td><td></td><td class="num"><?= money($syn['isb']) ?></td></tr><?php endif; ?>
         <?php if ($bornes): ?><tr><td colspan="6" class="small">Numéros : <?php foreach ($bornes as $b): ?><?= e($b['premier']) ?> → <?= e($b['dernier']) ?> &nbsp; <?php endforeach; ?>
             <?= $syn['nc'] ? ' · <strong>' . (int) $syn['nc'] . ' document(s) non certifié(s)</strong>' : ' · tous les documents sont certifiés' ?></td></tr><?php endif; ?>
     </table>
@@ -111,7 +113,7 @@ $logo = logo_url();
             <thead><tr><th>N°</th><th>Date</th><th>Client</th><th>Caissier</th><th>Paiement</th><th class="num">HT</th><th class="num">TVA</th><th class="num">TTC</th>
                 <th><?= $type === 'avoirs' ? 'Facture d\'origine / motif' : 'Certification' ?></th></tr></thead>
             <tbody>
-            <?php foreach ($docs as $d): $sg = $d['type'] === 'FA' ? '− ' : ''; ?>
+            <?php foreach ($docs as $d): $sg = est_avoir($d['type']) ? '− ' : ''; ?>
                 <tr><td class="text-nowrap"><?= e($d['numero']) ?></td><td class="text-nowrap"><?= e(fmt_date($d['created_at'])) ?></td><td><?= e((string) $d['client_nom']) ?></td>
                     <td><?= e($d['caissier']) ?></td><td><?= e(libelle_paiement((string) $d['mode_paiement'])) ?></td>
                     <td class="num"><?= $sg . money($d['total_ht'], false) ?></td><td class="num"><?= $sg . money($d['total_tva'], false) ?></td><td class="num"><?= $sg . money($d['total_ttc'], false) ?></td>
@@ -120,7 +122,7 @@ $logo = logo_url();
             <?php endforeach; ?>
             <?php if (!$docs): ?><tr><td colspan="9" class="text-center text-secondary">Aucun document.</td></tr><?php endif; ?>
             </tbody>
-            <?php if ($docs): $sig = fn($d) => $d['type'] === 'FA' ? -1 : 1; ?>
+            <?php if ($docs): $sig = fn($d) => est_avoir($d['type']) ? -1 : 1; ?>
             <tfoot><tr class="tot"><td colspan="5"><?= count($docs) ?> document(s)</td>
                 <td class="num"><?= money(array_sum(array_map(fn($d) => $sig($d) * $d['total_ht'], $docs)), false) ?></td>
                 <td class="num"><?= money(array_sum(array_map(fn($d) => $sig($d) * $d['total_tva'], $docs)), false) ?></td>

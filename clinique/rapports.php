@@ -13,7 +13,7 @@ $au = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['au'] ?? '') ? $_GET['au'] : dat
 if ($au < $du) [$du, $au] = [$au, $du];
 $partId = (int) ($_GET['partenaire'] ?? 0);
 $per = [':du' => $du, ':au' => $au];
-$signe = "CASE v.type WHEN 'FA' THEN -1 ELSE 1 END";
+$signe = "CASE WHEN v.type IN ('FA','EA') THEN -1 ELSE 1 END";
 $periode = "v.module = 'clinique' AND DATE(v.created_at) BETWEEN :du AND :au";
 
 function q(PDO $db, string $sql, array $p): array { $st = $db->prepare($sql); $st->execute($p); return $st->fetchAll(); }
@@ -34,18 +34,18 @@ if (($_GET['export'] ?? '') === 'csv') {
     fwrite($out, "\xEF\xBB\xBF");
     fputcsv($out, ['partenaire', 'facture', 'type', 'date', 'patient', 'dossier', 'n_assure', 'nature', 'taux', 'total_ttc', 'part_assureur', 'part_patient', 'code_dgi'], ';');
     foreach ($releve as $r) {
-        $s = $r['type'] === 'FA' ? -1 : 1;
+        $s = est_avoir($r['type']) ? -1 : 1;
         fputcsv($out, [$r['partenaire'], $r['numero'], $r['type'], $r['created_at'], $r['patient'], $r['dossier'], $r['numero_assure'], $r['source'],
                        $r['taux_couverture'], $s * $r['total_ttc'], $s * $r['part_assureur'], $s * $r['part_patient'], $r['dgi_code']], ';');
     }
     exit;
 }
 
-$syn = q($db, "SELECT SUM(v.type = 'FV') nb_fv, SUM(v.type = 'FA') nb_fa, COALESCE(SUM($signe * v.total_ttc), 0) ttc,
+$syn = q($db, "SELECT SUM(v.type IN ('FV','FT','EV','ET')) nb_fv, SUM(v.type IN ('FA','EA')) nb_fa, COALESCE(SUM($signe * v.total_ttc), 0) ttc,
                       COALESCE(SUM($signe * v.part_patient), 0) patient, COALESCE(SUM($signe * v.part_assureur), 0) assureur,
                       SUM(v.statut_dgi <> 'certifiee') non_certifiees
                FROM ventes v WHERE $periode", $per)[0];
-$parNature = q($db, "SELECT v.source, SUM(v.type = 'FV') nb, SUM($signe * v.total_ttc) ttc, SUM($signe * v.part_assureur) assureur
+$parNature = q($db, "SELECT v.source, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM($signe * v.total_ttc) ttc, SUM($signe * v.part_assureur) assureur
                      FROM ventes v WHERE $periode GROUP BY v.source ORDER BY ttc DESC", $per);
 $parMedecin = q($db, "SELECT TRIM(CONCAT(COALESCE(m.prenom, ''), ' ', m.nom)) medecin,
                              COUNT(DISTINCT c.id) consultations, SUM($signe * v.total_ttc) ttc
@@ -56,10 +56,10 @@ $parActe = q($db, "SELECT pr.type, pr.libelle, SUM(pr.quantite) qte, SUM(pr.mont
                    WHERE $periode AND pr.statut = 'facturee' GROUP BY pr.type, pr.libelle ORDER BY montant DESC LIMIT 15", $per);
 $parPartenaire = [];
 foreach ($releve as $r) {
-    $s = $r['type'] === 'FA' ? -1 : 1;
+    $s = est_avoir($r['type']) ? -1 : 1;
     $k = $r['partenaire'];
     $parPartenaire[$k] ??= ['nb' => 0, 'ttc' => 0, 'assureur' => 0];
-    $parPartenaire[$k]['nb'] += $r['type'] === 'FV' ? 1 : 0;
+    $parPartenaire[$k]['nb'] += est_type_vente($r['type']) ? 1 : 0;
     $parPartenaire[$k]['ttc'] += $s * $r['total_ttc'];
     $parPartenaire[$k]['assureur'] += $s * $r['part_assureur'];
 }
@@ -110,7 +110,7 @@ layout_debut('Situation clinique & tiers payant', 'clinique/rapports.php');
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.print()"><i class="bi bi-printer" aria-hidden="true"></i></button></div>
     <div class="table-responsive"><table class="table table-sm mb-0">
         <thead><tr><th>Partenaire</th><th>Facture</th><th>Date</th><th>Patient</th><th>N° assuré</th><th class="num">Taux</th><th class="num">TTC</th><th class="num">Part assureur</th><th>Code DGI</th></tr></thead>
-        <tbody><?php foreach ($releve as $r): $s = $r['type'] === 'FA' ? -1 : 1; ?>
+        <tbody><?php foreach ($releve as $r): $s = est_avoir($r['type']) ? -1 : 1; ?>
             <tr<?= $s < 0 ? ' class="table-warning"' : '' ?>><td><?= e($r['partenaire']) ?></td><td><?= e($r['numero']) ?></td><td><?= e(fmt_date($r['created_at'], false)) ?></td>
                 <td><?= e($r['patient']) ?> <span class="text-secondary small"><?= e($r['dossier']) ?></span></td><td><?= e($r['numero_assure'] ?? '') ?></td>
                 <td class="num"><?= e(fmt_taux($r['taux_couverture'])) ?></td><td class="num"><?= money($s * $r['total_ttc'], false) ?></td>

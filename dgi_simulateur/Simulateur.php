@@ -123,7 +123,8 @@ final class DgiSimulateur
             'nim'            => $a['nim'],
             'nif'            => $a['nif'],
             'raisonSociale'  => $a['raison_sociale'],
-            'compteurs'      => ['total' => (int) $a['compteur_total'], 'FV' => (int) $a['compteur_fv'], 'FA' => (int) $a['compteur_fa']],
+            'compteurs'      => ['total' => (int) $a['compteur_total']] + array_combine(array_keys(TYPES_FACTURE),
+                                    array_map(fn($t) => (int) $a['compteur_' . strtolower($t)], array_keys(TYPES_FACTURE))),
             'pendingRequestsCount' => (int) $st->fetchColumn(),
             'serverDateTime' => date('c'),
             'taxGroups'      => array_map(fn($g) => ['code' => $g['code'], 'rate' => (float) $g['taux']], array_values(groupes_taxe())),
@@ -139,7 +140,11 @@ final class DgiSimulateur
 
         if (($f['nif'] ?? '') !== $a['nif'])              return $err('ERR_NIF', 'Le NIF ne correspond pas au module.');
         $type = $f['type'] ?? '';
-        if (!in_array($type, ['FV', 'FA'], true))         return $err('ERR_TYPE', 'Type de facture invalide (FV ou FA).');
+        if (!isset(TYPES_FACTURE[$type]))                 return $err('ERR_TYPE', 'Type de facture invalide (FV, FT, FA, EV, ET ou EA).');
+        $modePrix = (string) ($f['priceMode'] ?? 'TTC');
+        if (!in_array($modePrix, ['TTC', 'HT'], true))    return $err('ERR_MODE_PRIX', 'Mode de prix invalide (TTC ou HT).');
+        $isbTaux = (float) ($f['isb']['rate'] ?? 0);
+        if (!in_array($isbTaux, [0.0, 2.0, 5.0], true))   return $err('ERR_ISB', 'Précompte ISB : taux de 2 % ou 5 % attendu.');
         $ref = trim((string) ($f['reference'] ?? ''));
         if ($ref === '' || strlen($ref) > 30)             return $err('ERR_REFERENCE', 'Référence de facture manquante.');
         if (empty($f['operator']['name']))                return $err('ERR_OPERATEUR', 'Opérateur (caissier) manquant.');
@@ -152,12 +157,13 @@ final class DgiSimulateur
         // Avoir : doit référencer une facture certifiée, non encore annulée
         $refOrigine = null;
         $ttcOrigine = null;
-        if ($type === 'FA') {
+        if ($type === 'FA' || $type === 'EA') {
             $refOrigine = (string) ($f['originalInvoiceCode'] ?? '');
-            $st = $this->db->prepare("SELECT total_ttc FROM dgi_sim_factures WHERE code_dgi = :c AND nif = :nif AND type = 'FV' AND statut = 'confirmee'");
+            $typesOrigine = $type === 'EA' ? "'EV','ET'" : "'FV','FT'";
+            $st = $this->db->prepare("SELECT total_ttc FROM dgi_sim_factures WHERE code_dgi = :c AND nif = :nif AND type IN ($typesOrigine) AND statut = 'confirmee'");
             $st->execute([':c' => $refOrigine, ':nif' => $a['nif']]);
             $ttcOrigine = $st->fetchColumn();
-            if ($ttcOrigine === false)                    return $err('ERR_ORIGINE', 'Facture d\'origine introuvable ou non certifiée.');
+            if ($ttcOrigine === false)                    return $err('ERR_ORIGINE', 'Facture d\'origine introuvable, non certifiée ou d\'un type incompatible (' . $type . ').');
             // Avoirs partiels autorisés : leur cumul ne peut dépasser la facture d'origine
             $st = $this->db->prepare("SELECT COALESCE(SUM(total_ttc), 0) FROM dgi_sim_factures WHERE reference_origine = :c AND statut = 'confirmee'");
             $st->execute([':c' => $refOrigine]);
@@ -169,6 +175,7 @@ final class DgiSimulateur
         // Recalcul des taxes par la « DGI » (ne fait pas confiance aux totaux envoyés)
         $groupes   = groupes_taxe();
         $parGroupe = [];
+        $ts = 0.0;
         foreach ($f['items'] as $i => $it) {
             $n = $i + 1;
             $g = (string) ($it['taxGroup'] ?? '');
@@ -178,33 +185,52 @@ final class DgiSimulateur
             if (!isset($groupes[$g]))                     return $err('ERR_GROUPE_TAXE', "Groupe de taxe « $g » inconnu (article n°$n).");
             if (!is_numeric($p) || $p <= 0)               return $err('ERR_PRIX', "Prix invalide (article n°$n).");
             if (!is_numeric($q) || $q <= 0)               return $err('ERR_QUANTITE', "Quantité invalide (article n°$n).");
+            if (str_starts_with($type, 'E') && !in_array($g, GROUPES_EXPORT, true)) {
+                return $err('ERR_GROUPE_EXPORT', "Groupe « $g » non admis sur une facture à l'exportation (article n°$n).");
+            }
+            $tsU = $it['specificTax'] ?? 0;
+            if (!is_numeric($tsU) || $tsU < 0)           return $err('ERR_TAXE_SPECIFIQUE', "Taxe spécifique invalide (article n°$n).");
+            $ts += round((float) $tsU * (float) $q);
             $parGroupe[$g] = ($parGroupe[$g] ?? 0) + round((float) $p * (float) $q);
         }
         ksort($parGroupe);
-        $totaux = ['groups' => [], 'ht' => 0.0, 'tva' => 0.0, 'ttc' => 0.0];
-        foreach ($parGroupe as $g => $ttc) {
+        $totaux = ['priceMode' => $modePrix, 'groups' => [], 'ht' => 0.0, 'tva' => 0.0, 'ttc' => 0.0];
+        $baseIsb = 0.0;
+        foreach ($parGroupe as $g => $montant) {
             $taux = (float) $groupes[$g]['taux'];
-            $ht   = round($ttc / (1 + $taux / 100));
+            if ($modePrix === 'HT') {
+                $ht  = $montant;
+                $ttc = $ht + round($ht * $taux / 100);
+            } else {
+                $ttc = $montant;
+                $ht  = round($ttc / (1 + $taux / 100));
+            }
+            if (!in_array($g, GROUPES_HORS_ISB, true)) $baseIsb += $ht;
             $totaux['groups'][] = ['code' => $g, 'rate' => $taux, 'ht' => $ht, 'tva' => $ttc - $ht, 'ttc' => $ttc];
             $totaux['ht']  += $ht;
             $totaux['tva'] += $ttc - $ht;
             $totaux['ttc'] += $ttc;
         }
+        $totaux['specificTax'] = $ts;
+        $totaux['ttc'] += $ts;
+        $totaux['isb'] = round($baseIsb * $isbTaux / 100);
+        $totaux['totalToPay'] = $totaux['ttc'] + $totaux['isb'];
 
-        if ($type === 'FA' && $totaux['ttc'] > (float) $ttcOrigine + 1) {
+        if ($refOrigine !== null && $totaux['ttc'] > (float) $ttcOrigine + 1) {
             return $err('ERR_MONTANT_AVOIR', 'Le montant de l\'avoir dépasse le solde non annulé de la facture d\'origine.');
         }
         $paye = array_sum(array_map(fn($p) => (float) ($p['amount'] ?? 0), (array) ($f['payment'] ?? [])));
-        if (abs($paye - $totaux['ttc']) > 1) {
-            return $err('ERR_PAIEMENT', "Le total des paiements ($paye) diffère du total TTC calculé ({$totaux['ttc']}).");
+        if (abs($paye - $totaux['totalToPay']) > 1) {
+            return $err('ERR_PAIEMENT', "Le total des paiements ($paye) diffère du net à payer calculé ({$totaux['totalToPay']}).");
         }
 
         $uid = self::uuid();
-        $this->db->prepare('INSERT INTO dgi_sim_factures (uid, nim, nif, type, reference, reference_origine, payload, total_ht, total_tva, total_ttc)
-                            VALUES (:uid, :nim, :nif, :t, :r, :ro, :p, :ht, :tva, :ttc)')
+        $this->db->prepare('INSERT INTO dgi_sim_factures (uid, nim, nif, type, reference, reference_origine, payload, total_ht, total_tva, total_ttc, total_ts, total_isb)
+                            VALUES (:uid, :nim, :nif, :t, :r, :ro, :p, :ht, :tva, :ttc, :ts, :isb)')
                  ->execute([':uid' => $uid, ':nim' => $a['nim'], ':nif' => $a['nif'], ':t' => $type, ':r' => $ref,
                             ':ro' => $refOrigine, ':p' => json_encode($f, JSON_UNESCAPED_UNICODE),
-                            ':ht' => $totaux['ht'], ':tva' => $totaux['tva'], ':ttc' => $totaux['ttc']]);
+                            ':ht' => $totaux['ht'], ':tva' => $totaux['tva'], ':ttc' => $totaux['ttc'],
+                            ':ts' => $totaux['specificTax'], ':isb' => $totaux['isb']]);
 
         return [200, ['uid' => $uid, 'totals' => $totaux, 'expiresAt' => date('c', time() + self::EXPIRATION_S)]];
     }
@@ -243,11 +269,11 @@ final class DgiSimulateur
         }
 
         // Compteurs du module (verrouillés pour garantir une suite sans trou)
-        $st = $this->db->prepare('SELECT compteur_total, compteur_fv, compteur_fa FROM dgi_sim_appareils WHERE nim = :n FOR UPDATE');
+        $st = $this->db->prepare('SELECT * FROM dgi_sim_appareils WHERE nim = :n FOR UPDATE');
         $st->execute([':n' => $a['nim']]);
         $c       = $st->fetch();
         $total   = (int) $c['compteur_total'] + 1;
-        $col     = $f['type'] === 'FA' ? 'compteur_fa' : 'compteur_fv';
+        $col     = 'compteur_' . strtolower($f['type']);           // type contrôlé (ENUM)
         $parType = (int) $c[$col] + 1;
         $this->db->prepare("UPDATE dgi_sim_appareils SET compteur_total = :t, $col = :p WHERE nim = :n")
                  ->execute([':t' => $total, ':p' => $parType, ':n' => $a['nim']]);
@@ -293,7 +319,7 @@ final class DgiSimulateur
         $attendue = $f['appareil'] === 'mcf'
             // MCF : signé sur le NIM indexé, les compteurs « n/m » et la date AAAAMMJJHHMMSS du fichier .rep
             ? self::signer($f['nim'] . '-1', $f['nif'], $f['type'], $f['reference'], (float) $f['total_ttc'],
-                           (string) preg_replace('/\s+(FV|FA)$/', '', (string) $f['compteurs']), date('YmdHis', strtotime((string) $f['confirmed_at'])))
+                           (string) preg_replace('/\s+[A-Z]{2}$/', '', (string) $f['compteurs']), date('YmdHis', strtotime((string) $f['confirmed_at'])))
             : self::signer($f['nim'], $f['nif'], $f['type'], $f['reference'], (float) $f['total_ttc'], (string) $f['compteurs'], (string) $f['confirmed_at']);
         $st = $this->db->prepare("SELECT 1 FROM dgi_sim_factures WHERE reference_origine = :c AND statut = 'confirmee'");
         $st->execute([':c' => $f['code_dgi']]);
@@ -311,6 +337,8 @@ final class DgiSimulateur
             'totalHT'       => (float) $f['total_ht'],
             'totalTVA'      => (float) $f['total_tva'],
             'totalTTC'      => (float) $f['total_ttc'],
+            'specificTax'   => (float) $f['total_ts'],
+            'isb'           => (float) $f['total_isb'],
             'cancelledByCreditNote' => (bool) $st->fetchColumn(),
         ]];
     }

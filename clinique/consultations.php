@@ -49,7 +49,7 @@ if ($q !== '') { $where[] = '(p.nom LIKE :q OR p.prenom LIKE :q2 OR p.numero = :
 $st = $db->prepare("SELECT c.*, a.libelle AS acte, p.numero AS patient_numero, TRIM(CONCAT(UPPER(p.nom), ' ', COALESCE(p.prenom, ''))) AS patient,
                            TRIM(CONCAT(COALESCE(m.prenom, ''), ' ', COALESCE(m.nom, ''))) AS medecin, pa.nom AS partenaire,
                            (SELECT COUNT(*) FROM prestations x WHERE x.consultation_id = c.id AND x.statut = 'a_facturer') AS a_encaisser,
-                           (SELECT COALESCE(SUM(CASE WHEN v.type = 'FV' THEN v.total_ttc ELSE -v.total_ttc END), 0) FROM ventes v
+                           (SELECT COALESCE(SUM(CASE WHEN v.type IN ('FV','FT','EV','ET') THEN v.total_ttc ELSE -v.total_ttc END), 0) FROM ventes v
                              WHERE v.module = 'clinique' AND v.source_id = c.id) AS facture
                     FROM consultations c JOIN patients p ON p.id = c.patient_id JOIN actes a ON a.id = c.acte_id
                     LEFT JOIN personnel m ON m.id = c.medecin_id LEFT JOIN partenaires pa ON pa.id = c.partenaire_id

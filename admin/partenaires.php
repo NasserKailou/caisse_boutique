@@ -48,7 +48,7 @@ if (isset($_GET['id'])) {
     $edit = $st->fetch() ?: null;
 }
 $liste = $db->query("SELECT pa.*, (SELECT COUNT(*) FROM patients p WHERE p.partenaire_id = pa.id) AS patients,
-                            (SELECT COALESCE(SUM(CASE v.type WHEN 'FA' THEN -v.part_assureur ELSE v.part_assureur END), 0) FROM ventes v
+                            (SELECT COALESCE(SUM(CASE WHEN v.type IN ('FA','EA') THEN -v.part_assureur ELSE v.part_assureur END), 0) FROM ventes v
                              WHERE v.partenaire_id = pa.id AND v.created_at >= DATE_FORMAT(CURDATE(), '%Y-%m-01')) AS mois
                      FROM partenaires pa ORDER BY pa.actif DESC, pa.nom")->fetchAll();
 

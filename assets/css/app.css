@@ -365,6 +365,7 @@ body { font-family: var(--f-sans); color: var(--c-ink); background: var(--c-bg);
 .pastille-alimentation { background: #fef3c7; color: #92400e; }
 .pastille-pharmacie    { background: var(--c-brand-soft); color: var(--c-brand-ink); }
 .pastille-clinique     { background: #e0f2fe; color: #075985; }
+.pastille-facturation  { background: #ede9fe; color: #5b21b6; }
 .tag-canal { font-family: var(--f-mono); font-size: .72rem; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #e2e8f0; color: var(--c-ink-2); }
 .tag-canal.sim { background: #fef3c7; color: #92400e; }
 

@@ -27,7 +27,7 @@ function demarrerSession(): void
 
     // Expiration sur inactivité
     if (isset($_SESSION['uid'])) {
-        $duree = ($_SESSION['role'] ?? '') === 'admin' ? SESSION_DUREE_ADMIN : SESSION_DUREE_VENDEUR;
+        $duree = role_admin($_SESSION['role'] ?? '') ? SESSION_DUREE_ADMIN : SESSION_DUREE_VENDEUR;
         if (time() - ($_SESSION['vu'] ?? 0) > $duree) {
             $_SESSION = [];
             session_regenerate_id(true);
@@ -53,7 +53,7 @@ function utilisateur(): ?array
 
 function est_admin(): bool
 {
-    return ($_SESSION['role'] ?? '') === 'admin';
+    return role_admin($_SESSION['role'] ?? '');
 }
 
 /**
@@ -68,7 +68,7 @@ function exiger_role(string ...$roles): array
         memoriser_retour();
         rediriger('auth/login.php');
     }
-    if ($u['role'] !== 'admin' && !in_array($u['role'], $roles, true)) {
+    if (!role_admin($u['role']) && !in_array($u['role'], $roles, true)) {
         if (requete_json()) json_reponse(['ok' => false, 'message' => 'Accès refusé.'], 403);
         rediriger(page_accueil($u['role']));
     }

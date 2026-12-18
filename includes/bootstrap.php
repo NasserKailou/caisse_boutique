@@ -9,7 +9,7 @@ define('APP_ROOT', dirname(__DIR__));
 define('APP_NOM', 'kobi-Soft');                     // nom du logiciel
 define('APP_EDITEUR', 'Kobi MultiServices');        // entreprise promotrice
 define('APP_LOGO_EDITEUR', 'assets/img/kobi-multiservices.jpg');
-define('APP_VERSION', '3.1.0');
+define('APP_VERSION', '3.2.0');
 
 date_default_timezone_set('Africa/Niamey');
 mb_internal_encoding('UTF-8');

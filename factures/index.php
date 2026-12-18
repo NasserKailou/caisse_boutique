@@ -14,8 +14,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'annul
     traiter_post(function () use ($u) {
         if (!peut('ventes.annuler')) throw new VenteException('Annulation réservée à l\'administrateur.');
         $v = charger_vente((int) ($_POST['id'] ?? 0));
-        if (!$v || $v['type'] !== 'FV' || !in_array($v['module'], modules_factures(), true)) throw new VenteException('Facture introuvable.');
-        $motif = trim((string) ($_POST['motif_type'] ?? '')) ?: trim((string) ($_POST['motif'] ?? ''));
+        if (!$v || !est_type_vente($v['type']) || !in_array($v['module'], modules_factures(), true)) throw new VenteException('Facture introuvable.');
+        $motif = motif_annulation((string) ($_POST['motif_type'] ?? ''), (string) ($_POST['motif'] ?? ''));
         $avoirId = creer_avoir((int) $v['id'], $motif, $u['id']);
         $a = charger_vente($avoirId);
         $_SESSION['imprimer'] = $avoirId;
@@ -27,8 +27,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'annul
 $mods = modules_factures();
 $syn = synthese_factures($where, $par);
 $s = SIGNE;
-$parMode = lignes_sql("SELECT v.mode_paiement, SUM(v.type = 'FV') nb, SUM($s * v.part_patient) total FROM ventes v WHERE $where GROUP BY v.mode_paiement ORDER BY total DESC", $par);
-$parCaissier = lignes_sql("SELECT CONCAT(u.prenom, ' ', u.nom) nom, SUM(v.type = 'FV') nb, SUM(v.type = 'FA') nb_fa, SUM($s * v.total_ttc) net
+$parMode = lignes_sql("SELECT v.mode_paiement, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM($s * v.part_patient) total FROM ventes v WHERE $where GROUP BY v.mode_paiement ORDER BY total DESC", $par);
+$parCaissier = lignes_sql("SELECT CONCAT(u.prenom, ' ', u.nom) nom, SUM(v.type IN ('FV','FT','EV','ET')) nb, SUM(v.type IN ('FA','EA')) nb_fa, SUM($s * v.total_ttc) net
                            FROM ventes v JOIN utilisateurs u ON u.id = v.vendeur_id WHERE $where GROUP BY u.id ORDER BY net DESC", $par);
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
@@ -63,7 +63,7 @@ layout_debut('Factures & situation', 'factures/index.php', $menuImpr);
     <div><label class="form-label" for="caissier">Caissier</label><select class="form-select" id="caissier" name="caissier"><option value="0">Tous</option>
         <?php foreach (caissiers_factures() as $c): ?><option value="<?= (int) $c['id'] ?>" <?= $f['caissier'] === (int) $c['id'] ? 'selected' : '' ?>><?= e($c['nom']) ?></option><?php endforeach; ?></select></div>
     <div><label class="form-label" for="type">Document</label><select class="form-select" id="type" name="type"><option value="">Factures et avoirs</option>
-        <option value="FV" <?= $f['type'] === 'FV' ? 'selected' : '' ?>>Factures (FV)</option><option value="FA" <?= $f['type'] === 'FA' ? 'selected' : '' ?>>Avoirs (FA)</option></select></div>
+        <?php foreach (TYPES_FACTURE as $tc => $tl): ?><option value="<?= $tc ?>" <?= $f['type'] === $tc ? 'selected' : '' ?>><?= e("$tc — $tl") ?></option><?php endforeach; ?></select></div>
     <div><label class="form-label" for="etat">État</label><select class="form-select" id="etat" name="etat"><option value="">Tous</option>
         <option value="annulees" <?= $f['etat'] === 'annulees' ? 'selected' : '' ?>>Annulées (avoir émis)</option><option value="nc" <?= $f['etat'] === 'nc' ? 'selected' : '' ?>>Non certifiées</option></select></div>
     <div class="flex-grow-1"><label class="form-label" for="q">N°, client, code DGI</label><input class="form-control" id="q" name="q" value="<?= e($f['q']) ?>"></div>
@@ -84,7 +84,7 @@ layout_debut('Factures & situation', 'factures/index.php', $menuImpr);
     <div class="col-6 col-xl-2"><div class="kpi"><div class="kpi-label">Chiffre d'affaires net</div><div class="kpi-val"><?= money($syn['net'], false) ?></div><div class="kpi-sub"><?= e(devise()) ?> TTC</div></div></div>
     <div class="col-6 col-xl-2"><div class="kpi"><div class="kpi-label">TVA nette</div><div class="kpi-val"><?= money($syn['tva'], false) ?></div><div class="kpi-sub">HT <?= money($syn['ht'], false) ?></div></div></div>
     <div class="col-6 col-xl-2"><div class="kpi"><div class="kpi-label">Encaissé (clients)</div><div class="kpi-val"><?= money($syn['encaisse'], false) ?></div><div class="kpi-sub">net des avoirs</div></div></div>
-    <div class="col-6 col-xl-2"><div class="kpi"><div class="kpi-label">Tiers payant</div><div class="kpi-val"><?= money($syn['tiers'], false) ?></div><div class="kpi-sub">à recouvrer</div></div></div>
+    <div class="col-6 col-xl-2"><div class="kpi"><div class="kpi-label">Tiers payant</div><div class="kpi-val"><?= money($syn['tiers'], false) ?></div><div class="kpi-sub">à recouvrer<?= (float) $syn['credit'] ? ' · crédit clients ' . money($syn['credit'], false) : '' ?></div></div></div>
 </div>
 
 <div class="row g-3 mb-3">
@@ -110,7 +110,7 @@ layout_debut('Factures & situation', 'factures/index.php', $menuImpr);
     <div class="table-responsive"><table class="table table-hover align-middle mb-0">
         <thead><tr><th>Date</th><th>N°</th><?php if (count($mods) > 1): ?><th>Activité</th><?php endif; ?><th>Client</th><th>Caissier</th><th>Paiement</th><th class="num">Montant</th><th>DGI</th><th></th></tr></thead>
         <tbody>
-        <?php foreach ($liste as $v): $fa = $v['type'] === 'FA'; ?>
+        <?php foreach ($liste as $v): $fa = est_avoir($v['type']); ?>
             <tr>
                 <td class="num text-nowrap"><?= e(fmt_date($v['created_at'])) ?></td>
                 <td class="mono text-nowrap"><?= e($v['numero']) ?>
@@ -147,10 +147,12 @@ layout_debut('Factures & situation', 'factures/index.php', $menuImpr);
             <div class="modal-body">
                 <p>Une <strong>facture d'avoir</strong> de <strong id="an-montant"></strong> sera émise et certifiée ; les articles reviennent en stock. La facture d'origine est conservée (elle n'est jamais supprimée).</p>
                 <label class="form-label" for="an-motif-type">Motif *</label>
-                <select class="form-select mb-2" id="an-motif-type" name="motif_type">
-                    <option>Erreur de saisie</option><option>Retour de marchandise</option><option>Client a renoncé à l'achat</option><option>Erreur de prix ou de quantité</option><option value="">Autre…</option>
+                <select class="form-select mb-2" id="an-motif-type" name="motif_type" required>
+                    <option value="" selected disabled>— Choisir le motif —</option><option>Erreur de saisie</option><option>Retour de marchandise</option><option>Client a renoncé à l'achat</option><option>Erreur de prix ou de quantité</option><option>Facture établie au mauvais client</option><option value="autre">Autre (préciser)</option>
                 </select>
-                <input class="form-control" id="an-motif" name="motif" maxlength="255" placeholder="Précisez le motif" hidden>
+                <label class="form-label" for="an-motif">Précision <span class="text-secondary fw-normal" id="an-motif-aide">(facultatif)</span></label>
+                <input class="form-control" id="an-motif" name="motif" maxlength="200" placeholder="Ex. : article rendu non ouvert, erreur de quantité sur la ligne 2…">
+                <div class="form-text">Le motif est imprimé sur la facture d'avoir et enregistré au journal.</div>
                 <?php if (peut('admin')): ?><p class="small text-secondary mt-2 mb-0">Avoir partiel (certaines lignes seulement) : <em>Pilotage › Factures certifiées</em>.</p><?php endif; ?>
             </div>
             <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Retour</button>
@@ -172,9 +174,15 @@ layout_fin(<<<'JS'
         document.getElementById('an-id').value = b.dataset.id;
         document.getElementById('an-num').textContent = b.dataset.num;
         document.getElementById('an-montant').textContent = b.dataset.montant;
-        type.selectedIndex = 0; autre.hidden = true; autre.required = false; autre.value = '';
+        type.selectedIndex = 0; autre.required = false; autre.minLength = 0; autre.value = '';
+        document.getElementById('an-motif-aide').textContent = '(facultatif)';
     });
-    type.addEventListener('change', () => { autre.hidden = type.value !== ''; autre.required = !autre.hidden; if (!autre.hidden) autre.focus(); });
+    type.addEventListener('change', () => {
+        const obligatoire = type.value === 'autre';
+        autre.required = obligatoire; autre.minLength = obligatoire ? 5 : 0;
+        document.getElementById('an-motif-aide').textContent = obligatoire ? '(obligatoire)' : '(facultatif)';
+        if (obligatoire) autre.focus();
+    });
 })();
 </script>
 JS);
