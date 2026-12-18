@@ -42,7 +42,8 @@ CREATE TABLE connexions_echouees (
     identifiant VARCHAR(50) NOT NULL,
     ip          VARCHAR(45) NOT NULL,
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    KEY idx_ip_date (ip, created_at)
+    KEY idx_ip_date (ip, created_at),
+    KEY idx_identifiant_date (identifiant, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS parametres;

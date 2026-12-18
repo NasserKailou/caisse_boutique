@@ -65,6 +65,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $choisis = array_values(array_intersect(array_keys(MODULES), (array) ($_POST['modules'] ?? [])));
                 if (!$choisis) throw new InvalidArgumentException('Activez au moins une activité.');
                 param_definir('modules_actifs', implode(',', $choisis));
+                $contact = texte('editeur_contact', 255);
+                if (preg_match('/[<>]/', $contact)) throw new InvalidArgumentException('Contact de l\'éditeur : caractères < et > interdits.');
+                param_definir('editeur_contact', $contact);
+                param_definir('module_inactif_message', texte('module_inactif_message', 500));
                 audit('parametres', 'Modules actifs : ' . implode(', ', $choisis));
                 flash('Activités enregistrées : ' . implode(', ', array_map('libelle_module', $choisis)) . '.');
                 break;
@@ -304,7 +308,15 @@ layout_debut('Paramètres', 'parametres');
                 <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" name="modules[]" value="<?= $m ?>" id="mod-<?= $m ?>" <?= in_array($m, $actifs, true) ? 'checked' : '' ?>>
                     <label class="form-check-label" for="mod-<?= $m ?>"><i class="bi bi-<?= $ic ?> me-1" aria-hidden="true"></i><strong><?= e($lib) ?></strong></label></div>
                 <?php endforeach; ?>
-                <button class="btn btn-primary mt-2"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button>
+                <div class="row g-3 mt-1">
+                    <div class="col-md-6"><label class="form-label" for="editeur_contact">Contact de l'éditeur (assistance)</label>
+                        <input class="form-control" id="editeur_contact" name="editeur_contact" maxlength="255" placeholder="Téléphone, e-mail…" value="<?= e($p['editeur_contact'] ?? '') ?>">
+                        <div class="form-text">Affiché sur la page « module non activé ».</div></div>
+                    <div class="col-md-6"><label class="form-label" for="module_inactif_message">Message « module non activé »</label>
+                        <textarea class="form-control" id="module_inactif_message" name="module_inactif_message" rows="2" maxlength="500" placeholder="Ex. : Ce module est disponible sur abonnement."><?= e($p['module_inactif_message'] ?? '') ?></textarea>
+                        <div class="form-text">Texte libre présenté à l'utilisateur qui ouvre un module non activé.</div></div>
+                </div>
+                <button class="btn btn-primary mt-3"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Enregistrer</button>
                 </fieldset>
             </form>
         </section>

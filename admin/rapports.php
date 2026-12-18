@@ -31,10 +31,10 @@ if (($_GET['export'] ?? '') === 'csv') {
     header("Content-Disposition: attachment; filename=\"journal_ventes_{$du}_{$au}" . ($module ? "_$module" : '') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, ['numero', 'type', 'module', 'date', 'caissier', 'mode_paiement', 'total_ht', 'total_tva', 'total_ttc', 'statut_dgi', 'code_dgi', 'compteurs', 'annulee_par'], ';');
+    csv_ligne($out, ['numero', 'type', 'module', 'date', 'caissier', 'mode_paiement', 'total_ht', 'total_tva', 'total_ttc', 'statut_dgi', 'code_dgi', 'compteurs', 'annulee_par'], ';');
     foreach (lignes($db, "SELECT v.*, CONCAT(u.prenom,' ',u.nom) caissier, a.numero avoir FROM ventes v JOIN utilisateurs u ON u.id = v.vendeur_id
                           LEFT JOIN ventes a ON a.id = v.avoir_id WHERE $net ORDER BY v.id", $per) as $v) {
-        fputcsv($out, [$v['numero'], $v['type'], $v['module'], $v['created_at'], $v['caissier'], $v['mode_paiement'], $v['total_ht'], $v['total_tva'], $v['total_ttc'],
+        csv_ligne($out, [$v['numero'], $v['type'], $v['module'], $v['created_at'], $v['caissier'], $v['mode_paiement'], $v['total_ht'], $v['total_tva'], $v['total_ttc'],
                        $v['statut_dgi'], $v['dgi_code'], $v['dgi_compteurs'], $v['avoir']], ';');
     }
     exit;

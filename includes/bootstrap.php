@@ -34,8 +34,20 @@ if (!defined('BASE_URL')) {
 }
 
 if (PHP_SAPI !== 'cli') {
-    demarrerSession();
+    // En-têtes de sécurité (voir docs/12-securite.md). Toutes les ressources sont locales :
+    // la politique de contenu n'autorise que l'application elle-même.
+    header_remove('X-Powered-By');
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: SAMEORIGIN');
     header('Referrer-Policy: same-origin');
+    header('X-Robots-Tag: noindex, nofollow');
+    header('Cross-Origin-Opener-Policy: same-origin');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+         . "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; "
+         . "base-uri 'self'; form-action 'self'; object-src 'none'");
+    if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
+        header('Strict-Transport-Security: max-age=31536000');
+    }
+    demarrerSession();
 }

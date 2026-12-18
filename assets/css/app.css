@@ -468,3 +468,9 @@ body { font-family: var(--f-sans); color: var(--c-ink); background: var(--c-bg);
 
 /* L’attribut hidden l’emporte toujours sur les utilitaires d-flex / d-grid (!important) */
 [hidden] { display: none !important; }
+
+/* Page « module non activé » */
+.module-inactif-icone { position: relative; flex: none; width: 64px; height: 64px; border-radius: 16px; display: grid; place-items: center;
+    font-size: 1.9rem; background: var(--c-brand-soft, #ecfdf5); color: var(--c-brand, #047857); }
+.module-inactif-icone .cadenas { position: absolute; right: -6px; bottom: -6px; font-size: 1rem; width: 28px; height: 28px; border-radius: 50%;
+    display: grid; place-items: center; background: #fff; color: #b45309; box-shadow: 0 1px 4px rgba(0, 0, 0, .15); }

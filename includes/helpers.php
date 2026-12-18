@@ -175,6 +175,38 @@ function afficher_flash(): string
 // ---------------------------------------------------------------------
 //  Divers
 // ---------------------------------------------------------------------
+/**
+ * Écrit une ligne CSV sans risque d'« injection de formule » : un texte saisi (nom de produit, de patient…)
+ * qui commence par = + - @ serait exécuté comme formule par Excel ; il est préfixé d'une apostrophe.
+ * Les nombres (y compris négatifs) sont écrits tels quels.
+ */
+function csv_ligne($flux, array $valeurs, string $separateur = ';'): void
+{
+    $valeurs = array_map(static function ($v) {
+        if (is_string($v) && $v !== '' && !is_numeric($v) && preg_match('/^[=+\-@\t\r]/', $v)) return "'" . $v;
+        return $v;
+    }, $valeurs);
+    fputcsv($flux, $valeurs, $separateur);
+}
+
+/** Règle des mots de passe : 8 caractères au moins, une lettre et un chiffre, différent de l'identifiant. Null si conforme. */
+function probleme_mot_de_passe(string $mdp, string $identifiant = ''): ?string
+{
+    if (mb_strlen($mdp) < 8) return 'Mot de passe : 8 caractères minimum.';
+    if (mb_strlen($mdp) > 72) return 'Mot de passe : 72 caractères maximum.';
+    if (!preg_match('/\pL/u', $mdp) || !preg_match('/\d/', $mdp)) return 'Mot de passe : au moins une lettre et un chiffre.';
+    if ($identifiant !== '' && mb_stripos($mdp, $identifiant) !== false) return 'Le mot de passe ne doit pas contenir l\'identifiant.';
+    return null;
+}
+
+/** Code PIN facile à deviner : chiffres identiques, suite croissante ou décroissante, codes les plus courants. */
+function pin_faible(string $pin): bool
+{
+    if (preg_match('/^(\d)\1+$/', $pin)) return true;
+    if (str_contains('01234567890', $pin) || str_contains('09876543210', $pin)) return true;
+    return in_array($pin, ['1212', '2580', '0852', '1004', '2000', '6969', '1122', '1313'], true);
+}
+
 function ip_client(): string
 {
     return substr((string) ($_SERVER['REMOTE_ADDR'] ?? 'cli'), 0, 45);

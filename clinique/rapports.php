@@ -32,10 +32,10 @@ if (($_GET['export'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="tiers_payant_' . $du . '_' . $au . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, ['partenaire', 'facture', 'type', 'date', 'patient', 'dossier', 'n_assure', 'nature', 'taux', 'total_ttc', 'part_assureur', 'part_patient', 'code_dgi'], ';');
+    csv_ligne($out, ['partenaire', 'facture', 'type', 'date', 'patient', 'dossier', 'n_assure', 'nature', 'taux', 'total_ttc', 'part_assureur', 'part_patient', 'code_dgi'], ';');
     foreach ($releve as $r) {
         $s = est_avoir($r['type']) ? -1 : 1;
-        fputcsv($out, [$r['partenaire'], $r['numero'], $r['type'], $r['created_at'], $r['patient'], $r['dossier'], $r['numero_assure'], $r['source'],
+        csv_ligne($out, [$r['partenaire'], $r['numero'], $r['type'], $r['created_at'], $r['patient'], $r['dossier'], $r['numero_assure'], $r['source'],
                        $r['taux_couverture'], $s * $r['total_ttc'], $s * $r['part_assureur'], $s * $r['part_patient'], $r['dgi_code']], ';');
     }
     exit;

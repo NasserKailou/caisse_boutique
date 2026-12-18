@@ -112,9 +112,20 @@ function exiger_perm(string ...$perms): array
         memoriser_retour();
         rediriger('auth/login.php');
     }
+    // Page d'un module désactivé (dossier pharmacie/, clinique/, facturation/) : page dédiée, quel que soit le profil
+    require_once __DIR__ . '/module_inactif.php';
+    $modulePage = module_de_page();
+    if ($modulePage !== null && !module_actif($modulePage)) module_inactif($modulePage, $u);
     foreach ($perms as $p) {
         if (peut($p, $u)) return $u;
     }
+    // Refus dû uniquement à des modules désactivés (ex. caisse pharmacie) : même page dédiée
+    $modules = array_map('module_de_permission', $perms);
+    if (!in_array(null, $modules, true)) {
+        $inactifs = array_values(array_filter($modules, fn($m) => !module_actif($m)));
+        if (count($inactifs) === count($modules)) module_inactif($inactifs[0], $u);
+    }
+    audit('acces_refuse', mb_substr(strtok((string) ($_SERVER['REQUEST_URI'] ?? ''), '?') . ' — ' . implode(', ', $perms), 0, 300));
     if (requete_json()) json_reponse(['ok' => false, 'message' => 'Accès refusé.'], 403);
     flash('Accès refusé : cette page n\'est pas ouverte à votre profil.', 'warning');
     rediriger(page_accueil($u['role']));

@@ -9,12 +9,17 @@ const SESSION_DUREE_ADMIN   = 3600;      // 1 h d'inactivité
 const SESSION_DUREE_VENDEUR = 43200;     // 12 h (une journée de caisse)
 const MAX_TENTATIVES        = 5;         // par IP…
 const FENETRE_TENTATIVES    = 900;       // …sur 15 minutes
+const MAX_ECHECS_COMPTE     = 10;        // par compte (toutes IP confondues) sur la même fenêtre
 
 function demarrerSession(): void
 {
     if (session_status() !== PHP_SESSION_NONE) {
         return;
     }
+    // Identifiant de session refusé s'il n'a pas été créé par le serveur ; cookie seul (jamais dans l'URL)
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    ini_set('session.use_trans_sid', '0');
     session_name('CAISSEALIM');
     session_set_cookie_params([
         'lifetime' => 0,
@@ -32,9 +37,28 @@ function demarrerSession(): void
             $_SESSION = [];
             session_regenerate_id(true);
             $_SESSION['flash'][] = ['msg' => 'Session expirée, reconnectez-vous.', 'type' => 'warning'];
+        } elseif (!compte_toujours_valide()) {
+            // Compte désactivé, supprimé ou dont le profil a changé : la session ouverte est fermée
+            $_SESSION = [];
+            session_regenerate_id(true);
+            $_SESSION['flash'][] = ['msg' => 'Votre compte a été modifié ou désactivé : reconnectez-vous.', 'type' => 'warning'];
         } else {
             $_SESSION['vu'] = time();
         }
+    }
+}
+
+/** Le compte de la session existe-t-il encore, actif et avec le même profil ? (vérifié à chaque requête) */
+function compte_toujours_valide(): bool
+{
+    try {
+        $st = getDB()->prepare('SELECT role FROM utilisateurs WHERE id = :id AND actif = 1');
+        $st->execute([':id' => (int) $_SESSION['uid']]);
+        $role = $st->fetchColumn();
+        return $role !== false && $role === ($_SESSION['role'] ?? '');
+    } catch (Throwable $t) {
+        error_log('compte_toujours_valide: ' . $t->getMessage());
+        return true;   // base momentanément indisponible : la page affichera l'erreur elle-même
     }
 }
 
@@ -108,19 +132,37 @@ function connecter(array $user): void
     $_SESSION['vu']     = time();
     getDB()->prepare('UPDATE utilisateurs SET derniere_connexion = NOW() WHERE id = :id')
            ->execute([':id' => $user['id']]);
-    effacer_echecs();
+    effacer_echecs($user['username']);
     audit('connexion', $user['username'] . ' (' . $user['role'] . ')');
 }
 
 // ---------------------------------------------------------------------
 //  Anti force-brute
 // ---------------------------------------------------------------------
-function trop_de_tentatives(): bool
+function trop_de_tentatives(?string $identifiant = null): bool
 {
     $st = getDB()->prepare('SELECT COUNT(*) FROM connexions_echouees
                             WHERE ip = :ip AND created_at > (NOW() - INTERVAL :s SECOND)');
     $st->execute([':ip' => ip_client(), ':s' => FENETRE_TENTATIVES]);
-    return (int) $st->fetchColumn() >= MAX_TENTATIVES;
+    if ((int) $st->fetchColumn() >= MAX_TENTATIVES) return true;
+    return $identifiant !== null && compte_verrouille($identifiant);
+}
+
+/** Trop d'échecs sur ce compte, d'où qu'ils viennent (protège les codes PIN courts contre les essais répartis). */
+function compte_verrouille(string $identifiant): bool
+{
+    $st = getDB()->prepare('SELECT COUNT(*) FROM connexions_echouees
+                            WHERE identifiant = :i AND created_at > (NOW() - INTERVAL :s SECOND)');
+    $st->execute([':i' => mb_substr($identifiant, 0, 50), ':s' => FENETRE_TENTATIVES]);
+    return (int) $st->fetchColumn() >= MAX_ECHECS_COMPTE;
+}
+
+/** Durée de vérification constante quand le compte n'existe pas (ne révèle pas les identifiants valides). */
+function verification_factice(string $secret): void
+{
+    static $leurre = null;
+    $leurre ??= password_hash('leurre-' . bin2hex(random_bytes(4)), PASSWORD_DEFAULT);
+    password_verify($secret, $leurre);
 }
 
 function enregistrer_echec(string $identifiant): void
@@ -130,7 +172,10 @@ function enregistrer_echec(string $identifiant): void
     audit('connexion_echec', $identifiant);
 }
 
-function effacer_echecs(): void
+function effacer_echecs(?string $identifiant = null): void
 {
     getDB()->prepare('DELETE FROM connexions_echouees WHERE ip = :ip')->execute([':ip' => ip_client()]);
+    if ($identifiant !== null) {
+        getDB()->prepare('DELETE FROM connexions_echouees WHERE identifiant = :i')->execute([':i' => mb_substr($identifiant, 0, 50)]);
+    }
 }

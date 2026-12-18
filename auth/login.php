@@ -16,7 +16,16 @@ $onglet = $_POST['mode'] ?? ($_GET['mode'] ?? 'pin');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verifier();
-    if (trop_de_tentatives()) {
+    // Compte visé (pour le blocage par compte en plus du blocage par poste)
+    if ($onglet === 'pin') {
+        $st = $db->prepare('SELECT username FROM utilisateurs WHERE id = :id');
+        $st->execute([':id' => (int) ($_POST['uid'] ?? 0)]);
+        $vise = (string) ($st->fetchColumn() ?: '#' . (int) ($_POST['uid'] ?? 0));
+    } else {
+        $vise = mb_substr(trim((string) ($_POST['username'] ?? '')), 0, 50);
+    }
+    if (trop_de_tentatives($vise)) {
+        audit('connexion_bloquee', $vise);
         $erreur = 'Trop de tentatives. Patientez 15 minutes ou contactez l\'administrateur.';
     } elseif ($onglet === 'pin') {
         $id  = (int) ($_POST['uid'] ?? 0);
@@ -24,6 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $st  = $db->prepare('SELECT * FROM utilisateurs WHERE id = :id AND actif = 1 AND pin IS NOT NULL');
         $st->execute([':id' => $id]);
         $user = $st->fetch();
+        if (!$user) verification_factice($pin);
         if ($user && preg_match('/^\d{4,6}$/', $pin) && password_verify($pin, $user['pin'])) {
             connecter($user);
             rediriger_apres_login($user['role']);
@@ -36,6 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $st    = $db->prepare('SELECT * FROM utilisateurs WHERE username = :u AND actif = 1');
         $st->execute([':u' => $login]);
         $user = $st->fetch();
+        if (!$user) verification_factice($mdp);
         if ($user && password_verify($mdp, $user['password'])) {
             if (password_needs_rehash($user['password'], PASSWORD_DEFAULT)) {
                 $db->prepare('UPDATE utilisateurs SET password = :h WHERE id = :id')

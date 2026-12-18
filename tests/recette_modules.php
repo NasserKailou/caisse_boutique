@@ -258,6 +258,41 @@ try {
     $c2 = verifier_chaine();
     $db->rollBack();
     verifier('Une modification directe en base est détectée', !$c2['ok']);
+    // -----------------------------------------------------------------
+    echo "== 9. Sécurité : mots de passe, PIN, blocage par compte, session, export CSV\n";
+    verifier('Mot de passe trop court refusé', probleme_mot_de_passe('Ab1') !== null);
+    verifier('Mot de passe sans chiffre refusé', probleme_mot_de_passe('Abcdefghij') !== null);
+    verifier('Mot de passe contenant l\'identifiant refusé', probleme_mot_de_passe('aicha2026x', 'aicha') !== null);
+    verifier('Mot de passe conforme accepté', probleme_mot_de_passe('Solide-2026') === null);
+    verifier('PIN faibles détectés (0000, 1234, 9876, 2580)', pin_faible('0000') && pin_faible('1234') && pin_faible('9876') && pin_faible('2580'));
+    verifier('PIN ordinaire accepté (7391)', !pin_faible('7391'));
+    $db->exec("DELETE FROM connexions_echouees WHERE identifiant = 'recette_verrou'");
+    $stE = $db->prepare("INSERT INTO connexions_echouees (identifiant, ip) VALUES ('recette_verrou', ?)");
+    for ($i = 1; $i <= MAX_ECHECS_COMPTE - 1; $i++) $stE->execute(["10.0.0.$i"]);
+    verifier('Compte non verrouillé sous le seuil (échecs répartis sur plusieurs postes)', !compte_verrouille('recette_verrou'));
+    $stE->execute(['10.0.1.1']);
+    verifier('Compte verrouillé au seuil, quel que soit le poste', compte_verrouille('recette_verrou'));
+    $db->exec("DELETE FROM connexions_echouees WHERE identifiant = 'recette_verrou'");
+    $_SESSION = ['uid' => $aicha, 'role' => 'caissier'];
+    verifier('Session valide pour un compte actif', compte_toujours_valide());
+    $_SESSION['role'] = 'admin';
+    verifier('Session refusée si le profil a changé', !compte_toujours_valide());
+    $_SESSION['role'] = 'caissier';
+    $db->beginTransaction();
+    $db->exec("UPDATE utilisateurs SET actif = 0 WHERE id = $aicha");
+    $desactive = !compte_toujours_valide();
+    $db->rollBack();
+    $_SESSION = [];
+    verifier('Session refusée si le compte est désactivé', $desactive);
+    $flux = fopen('php://memory', 'w+');
+    csv_ligne($flux, ['=1+1', '-500', '@SOMME(A1)', 'Riz 25 kg']);
+    rewind($flux);
+    $csv = trim((string) stream_get_contents($flux));
+    verifier('Export CSV : formules neutralisées, nombres négatifs intacts', $csv === "'=1+1;-500;'@SOMME(A1);\"Riz 25 kg\"", $csv);
+    require_once __DIR__ . '/../includes/module_inactif.php';
+    verifier('Module des permissions (caisse.pharmacie → pharmacie, facturation.* → facturation)',
+             module_de_permission('caisse.pharmacie') === 'pharmacie' && module_de_permission('facturation.factures') === 'facturation' && module_de_permission('admin') === null);
+
 } catch (Throwable $t) {
     $ko++;
     echo "  [KO] Exception : " . $t->getMessage() . ' (' . basename($t->getFile()) . ':' . $t->getLine() . ")\n";

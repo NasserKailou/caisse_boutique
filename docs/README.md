@@ -13,5 +13,6 @@
 | 9 | [Dossier technique de certification DGI](09-dossier-certification-dgi.md) | DGI, responsable du projet |
 | 10 | [Pharmacie, clinique et files d'attente](10-pharmacie-clinique-files.md) | Pharmaciens, accueil, soignants, administrateur |
 | 11 | [Factures clients, superadmin et dossier DGI](11-factures-clients-superadmin.md) | Administrateur, éditeur |
+| 12 | [Sécurité](12-securite.md) | Administrateur, éditeur, développeurs |
 
 Démarrage rapide : [README du projet](../README.md).

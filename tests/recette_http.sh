@@ -140,6 +140,26 @@ verifier "Connexion superadmin (kobi)" $(contient "$R" "/admin/$")
 P=$(curl -s -b "$JK" "$B/admin/parametres"); verifier "Superadmin : choix des modules et identité de l'éditeur" $(contient "$P" 'name="modules\[\]"')
 P=$(curl -s -b "$JA" "$B/admin/parametres"); verifier "Administrateur : modules verrouillés (réglés par l'éditeur)" $(contient "$P" "Réglé par l'éditeur")
 
+echo "-- Sécurité renforcée : fichiers internes, en-têtes, module non activé"
+for f in .git/config .gitignore .htaccess README.md docs/README.md tests/recette_http.sh tests/recette_modules outils/pilote_mcf_simule \
+         source_dgi/outils/generer_dossier_dgi dgi_simulateur/Simulateur dgi_simulateur/McfSimulateur.php; do
+    c=$(curl -s -o /dev/null -w '%{http_code}' "$B/$f"); verifier "$f non servi (HTTP $c)" $([ "$c" = 403 ] && echo 0 || echo 1)
+done
+c=$(curl -s -o /dev/null -w '%{http_code}' "$B/dgi_simulateur/verifier"); verifier "Vérification publique d'une facture toujours servie (HTTP $c)" $([ "$c" = 200 ] && echo 0 || echo 1)
+H=$(curl -s -D - -o /dev/null -b "$JA" "$B/admin/")
+verifier "En-tête Content-Security-Policy présent" $(contient "$H" "Content-Security-Policy: default-src 'self'")
+verifier "En-tête X-Powered-By masqué" $(echo "$H" | grep -qi '^X-Powered-By' && echo 1 || echo 0)
+CK=$(curl -s -b "$JK" "$B/admin/parametres" | jeton)
+curl -s -o /dev/null -b "$JK" -c "$JK" --data-urlencode "csrf=$CK" -d "section=modules&modules[]=alimentation&modules[]=pharmacie&modules[]=clinique" \
+     --data-urlencode "editeur_contact=Assistance recette" --data-urlencode "module_inactif_message=Module sur abonnement (recette)" "$B/admin/parametres"
+H=$(curl -s -b "$JA" -w '\n%{http_code}' "$B/facturation/nouvelle")
+verifier "Module désactivé : page dédiée (HTTP $(echo "$H" | tail -1))" $(echo "$H" | tail -1 | grep -q 403 && contient "$H" 'Module « Factures clients » non activé')
+verifier "Page dédiée : message et contact de l'éditeur" $(echo "$H" | grep -q 'Module sur abonnement (recette)' && echo "$H" | grep -q 'Assistance recette' && echo 0 || echo 1)
+H=$(curl -s -b "$JK" "$B/facturation/"); verifier "Superadmin : bouton « Activer ce module »" $(contient "$H" 'Activer ce module')
+R=$(curl -s -b "$JA" -H 'Accept: application/json' "$B/facturation/"); verifier "Module désactivé : réponse JSON 403 explicite" $(contient "$R" "n'est pas activé")
+curl -s -o /dev/null -b "$JK" -c "$JK" --data-urlencode "csrf=$CK" -d "section=modules&modules[]=alimentation&modules[]=pharmacie&modules[]=clinique&modules[]=facturation&editeur_contact=&module_inactif_message=" "$B/admin/parametres"
+c=$(curl -s -o /dev/null -w '%{http_code}' -b "$JA" "$B/facturation/nouvelle"); verifier "Module réactivé : page de nouveau servie (HTTP $c)" $([ "$c" = 200 ] && echo 0 || echo 1)
+
 echo "-- Pharmacie : vendeur → caisse → reçu, puis annulation par avoir"
 JB="$TMP/b.txt"; JS="$TMP/s.txt"
 connecter() { local C; C=$(curl -s -c "$1" -b "$1" "$B/auth/login" | jeton)

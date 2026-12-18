@@ -6,6 +6,7 @@
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
+require_once __DIR__ . '/../includes/ventes.php';   // certif_production() : règle des PIN selon l'environnement
 $moi = exiger_perm('admin');
 $db  = getDB();
 $estSuper = peut('superadmin');
@@ -36,11 +37,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $erreurs = [];
     if ($nom === '' || $prenom === '')                         $erreurs[] = 'Nom et prénom obligatoires.';
     if (!preg_match('/^[a-z0-9._-]{3,50}$/', $login))          $erreurs[] = 'Identifiant : 3 à 50 caractères (lettres, chiffres, . _ -).';
-    if ((!$id || $mdp !== '') && strlen($mdp) < 8)             $erreurs[] = 'Mot de passe : 8 caractères minimum.';
+    if ((!$id || $mdp !== '') && ($m = probleme_mot_de_passe($mdp, $login)) !== null) $erreurs[] = $m;
     if ($pin !== '' && !preg_match('/^\d{4}$/', $pin))         $erreurs[] = 'Le code PIN doit comporter exactement 4 chiffres.';
-    if ($pin !== '' && in_array($pin, ['0000', '1111', '1234', '4321', '9999'], true) && !$id) {
-        // autorisé (comptes de test) mais signalé
-        flash('Code PIN très courant : pensez à le changer en production.', 'warning');
+    if ($pin !== '' && preg_match('/^\d{4}$/', $pin) && pin_faible($pin)) {
+        // Environnement de TEST : autorisé (comptes de démonstration) mais signalé ; PRODUCTION : refusé
+        if (certif_production()) $erreurs[] = 'Code PIN trop facile à deviner (chiffres répétés ou suite) : choisissez-en un autre.';
+        else flash('Code PIN très facile à deviner : il sera refusé en production.', 'warning');
     }
     if (!$id && !role_admin($role) && $pin === '')             $erreurs[] = 'Un compte du personnel doit avoir un code PIN (connexion rapide « Personnel »).';
     if ($id === $moi['id'] && (!$actif || $role !== $moi['role']))  $erreurs[] = 'Vous ne pouvez pas désactiver ni rétrograder votre propre compte.';
@@ -136,7 +138,8 @@ layout_debut('Utilisateurs', 'utilisateurs', '<a class="btn btn-primary" href="?
                     <div class="col-6"><label class="form-label" for="nom">Nom</label><input class="form-control" id="nom" name="nom" required maxlength="100" value="<?= e($f['nom']) ?>"></div>
                     <div class="col-12"><label class="form-label" for="username">Identifiant</label><input class="form-control mono" id="username" name="username" required pattern="[a-zA-Z0-9._\-]{3,50}" value="<?= e($f['username']) ?>"></div>
                     <div class="col-12"><label class="form-label" for="password">Mot de passe <?= $f['id'] ? '<span class="fw-normal text-secondary">(laisser vide pour ne pas changer)</span>' : '' ?></label>
-                        <input class="form-control" type="password" id="password" name="password" minlength="8" <?= $f['id'] ? '' : 'required' ?> autocomplete="new-password">
+                        <input class="form-control" type="password" id="password" name="password" minlength="8" maxlength="72" <?= $f['id'] ? '' : 'required' ?> autocomplete="new-password" aria-describedby="aide-mdp">
+                        <div class="form-text" id="aide-mdp">8 caractères minimum, au moins une lettre et un chiffre, sans l'identifiant.</div>
                         <div class="form-text">8 caractères minimum.</div></div>
                     <div class="col-12"><label class="form-label" for="pin">Code PIN (4 chiffres) <?= $f['id'] && $f['pin'] ? '<span class="fw-normal text-secondary">— défini, laisser vide pour le conserver</span>' : '' ?></label>
                         <input class="form-control mono" id="pin" name="pin" inputmode="numeric" pattern="\d{4}" maxlength="4" autocomplete="off">

@@ -4,12 +4,25 @@
 Options -MultiViews -Indexes
 DirectoryIndex index.php
 
+# Sécurité : fichiers jamais servis, même si mod_rewrite est absent (voir docs/12-securite.md)
+#   fichiers cachés (.git, .env, .claude…), documentation, scripts, sauvegardes, documents bureautiques
+<FilesMatch "^\.|\.(md|sh|ps1|bat|sql|log|bak|old|orig|swp|ini|env|lock|dist|docx?|xlsx?|pdf|zip|7z|tar|gz)$">
+    Require all denied
+</FilesMatch>
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
     # Chemin de base de l'application (ex. /caisse_boutique/), quel que soit le dossier d'installation
     RewriteCond %{REQUEST_URI}::$1 ^(.*?/)(.*)::\2$
     RewriteRule ^(.*)$ - [E=BASE:%1]
+
+    # 0. Dossiers internes et dossiers cachés : refus (403)
+    #    sources, tests, outils en ligne de commande, documentation, dossier DGI (documents personnels)
+    RewriteRule (^|/)\.(?!well-known/) - [F,L]
+    RewriteRule ^(config|includes|install|sql|mcf|tests|outils|docs|source_dgi)(/|$) - [F,L]
+    #    classes internes du simulateur DGI (seuls api.php et verifier.php sont des points d'entrée)
+    RewriteRule ^dgi_simulateur/(Simulateur|McfSimulateur)(\.php)?$ - [F,L]
 
     # 1. Lien tapé avec .php (GET/HEAD uniquement : un formulaire POST n'est jamais redirigé)
     #    — …/index.php → dossier ;  …/page.php → …/page   (302 : rien n'est mis en cache par le navigateur)

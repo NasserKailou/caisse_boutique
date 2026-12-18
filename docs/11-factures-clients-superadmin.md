@@ -5,6 +5,7 @@
 Le compte **superadmin** (démonstration : `kobi` / `Kobi@2026`) appartient à l'éditeur, Kobi MultiServices. Il a tous les droits de l'administrateur, plus :
 
 - **choix des modules activés** chez le client (alimentation, pharmacie, clinique, factures clients) dans *Paramètres → Activités* ;
+- **page « module non activé »** : message personnalisé et contact de l'éditeur (voir [sécurité, §6](12-securite.md#6-modules-non-activés)) ;
 - **identité de l'établissement** : nom, logo, couleur, NIF, RCCM, adresse, en-têtes et pieds de ticket et de facture, conditions de paiement par défaut.
 
 L'administrateur du client voit ces réglages **verrouillés**, avec la mention « Réglé par l'éditeur du logiciel ». Il ne peut ni modifier, ni désactiver, ni supprimer un compte superadmin.

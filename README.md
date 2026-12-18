@@ -52,12 +52,12 @@ Huit rôles (administrateur, caissier, vendeur, pharmacien, accueil, médecin, i
 
 ## Documentation
 
-Documentation détaillée dans [`docs/`](docs/README.md) : diagnostic, installation, guides, simulateur DGI (contrat d'API), architecture, recette, design system, **dossier technique de certification DGI**, guides pharmacie / clinique / files d'attente.
+Documentation détaillée dans [`docs/`](docs/README.md) : **sécurité** ([docs/12](docs/12-securite.md)), diagnostic, installation, guides, simulateur DGI (contrat d'API), architecture, recette, design system, **dossier technique de certification DGI**, guides pharmacie / clinique / files d'attente.
 
 ## Tests
 
 ```bash
-php tests/recette_modules.php                                        # 60 contrôles fonctionnels (modules, factures clients, canaux, intégrité)
-bash tests/recette_http.sh http://localhost:8085/caisse_boutique     # 110 contrôles par HTTP
+php tests/recette_modules.php                                        # 73 contrôles fonctionnels (modules, factures clients, canaux, intégrité, sécurité)
+bash tests/recette_http.sh http://localhost:8085/caisse_boutique     # 129 contrôles par HTTP
 php outils/pilote_mcf_simule.php                                     # pilote MCF simulé (canal « MCF physique » sans boîtier)
 ```

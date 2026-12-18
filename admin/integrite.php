@@ -42,12 +42,12 @@ if (($_GET['export'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="registre_factures_' . date('Ymd_His') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, ['rang', 'numero', 'type', 'module', 'date', 'total_ht', 'total_tva', 'total_ttc', 'canal', 'nim', 'code_dgi', 'compteurs', 'empreinte_prec', 'empreinte'], ';');
+    csv_ligne($out, ['rang', 'numero', 'type', 'module', 'date', 'total_ht', 'total_tva', 'total_ttc', 'canal', 'nim', 'code_dgi', 'compteurs', 'empreinte_prec', 'empreinte'], ';');
     foreach ($db->query('SELECT * FROM ventes ORDER BY rang_chaine') as $v) {
-        fputcsv($out, [$v['rang_chaine'], $v['numero'], $v['type'], $v['module'], $v['created_at'], $v['total_ht'], $v['total_tva'], $v['total_ttc'],
+        csv_ligne($out, [$v['rang_chaine'], $v['numero'], $v['type'], $v['module'], $v['created_at'], $v['total_ht'], $v['total_tva'], $v['total_ttc'],
                        $v['certif_canal'], $v['dgi_nim'], $v['dgi_code'], $v['dgi_compteurs'], $v['empreinte_prec'], $v['empreinte']], ';');
     }
-    fputcsv($out, ['# Contrôle du ' . date('Y-m-d H:i:s'), $chaine['ok'] ? 'chaîne intacte' : 'ANOMALIES', 'dernière empreinte', $derniere['empreinte'] ?? ''], ';');
+    csv_ligne($out, ['# Contrôle du ' . date('Y-m-d H:i:s'), $chaine['ok'] ? 'chaîne intacte' : 'ANOMALIES', 'dernière empreinte', $derniere['empreinte'] ?? ''], ';');
     exit;
 }
 audit('controle_integrite', $chaine['ok'] ? "{$chaine['total']} document(s), chaîne intacte" : count($chaine['erreurs']) . ' anomalie(s)');

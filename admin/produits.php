@@ -36,9 +36,9 @@ if (($_GET['export'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="produits_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, ['code_barre', 'code_plu', 'nom', 'categorie', 'groupe_taxe', 'prix_achat', 'prix_vente', 'unite', 'vendu_au_poids', 'stock', 'stock_alerte', 'touche_rapide', 'actif'], ';');
+    csv_ligne($out, ['code_barre', 'code_plu', 'nom', 'categorie', 'groupe_taxe', 'prix_achat', 'prix_vente', 'unite', 'vendu_au_poids', 'stock', 'stock_alerte', 'touche_rapide', 'actif'], ';');
     foreach ($db->query('SELECT p.*, c.nom categorie FROM produits p LEFT JOIN categories c ON c.id = p.categorie_id WHERE p.module = \'alimentation\' ORDER BY p.nom') as $p) {
-        fputcsv($out, [$p['code_barre'], $p['code_plu'], $p['nom'], $p['categorie'], $p['groupe_taxe'], $p['prix_achat'], $p['prix_vente'],
+        csv_ligne($out, [$p['code_barre'], $p['code_plu'], $p['nom'], $p['categorie'], $p['groupe_taxe'], $p['prix_achat'], $p['prix_vente'],
                        $p['unite'], $p['vendu_au_poids'], $p['stock'], $p['stock_alerte'], $p['touche_rapide'], $p['actif']], ';');
     }
     exit;
@@ -111,6 +111,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if ($action === 'import' && !empty($_FILES['csv']['tmp_name'])) {
+            if (($_FILES['csv']['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK || !is_uploaded_file($_FILES['csv']['tmp_name'])) throw new InvalidArgumentException('Échec de l\'envoi du fichier.');
+            if ((int) $_FILES['csv']['size'] > 5 * 1024 * 1024) throw new InvalidArgumentException('Fichier CSV trop lourd (5 Mo maximum).');
             $f = fopen($_FILES['csv']['tmp_name'], 'r');
             $entete = fgetcsv($f, 0, ';');
             if (!$entete) throw new InvalidArgumentException('Fichier CSV vide.');
@@ -126,6 +128,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $ligne++;
                 if (count(array_filter($row, fn($v) => trim((string) $v) !== '')) === 0) continue;
                 $r = array_combine($entete, array_pad(array_slice($row, 0, count($entete)), count($entete), ''));
+                // Apostrophe de protection ajoutée à l'export (csv_ligne) : retirée à l'import
+                $r = array_map(fn($v) => preg_replace("/^'(?=[=+\\-@])/", '', (string) $v), $r);
                 $nom = trim((string) $r['nom']);
                 $pv  = nombre($r['prix_vente']);
                 if ($nom === '' || $pv <= 0) { $erreurs[] = "ligne $ligne"; continue; }
